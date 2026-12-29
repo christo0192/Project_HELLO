@@ -1,0 +1,30 @@
+{
+  "note": "Join and leave rows of a Meet call in DELIVERY order, [type, participant id, second, is the host], and the values of r1_meet_candidate the API pushes when it reads after so many rows (r1-meet-candidate-presence.test.ts). The worker applies the same values in that order and holds the candidate as `ends` says (test_r1_structured_proctoring.py). Synthetic.",
+  "cases": [
+    {"name": "rejoins with a new id at 58 s, the old one leaves at 60 s, the leave is delivered first", "rows": [["join", 5, 10], ["leave", 5, 60], ["join", 6, 58]], "reads": [1, 2, 3], "pushed": ["in:10", "left:60", "in:60"], "ends": "in"},
+    {"name": "comes back with an observer, both rows stored before the job reads", "rows": [["join", 5, 10], ["leave", 5, 60], ["join", 6, 80], ["join", 8, 81]], "reads": [1, 2, 4], "pushed": ["in:10", "left:60", "in:81"], "ends": "in"},
+    {"name": "comes back, then an observer joins", "rows": [["join", 5, 10], ["leave", 5, 60], ["join", 6, 80], ["join", 8, 81]], "reads": [1, 2, 3, 4], "pushed": ["in:10", "left:60", "in:80", "in:81"], "ends": "in"},
+    {"name": "two devices, one leaves", "rows": [["join", 5, 10], ["join", 6, 20], ["leave", 5, 60]], "reads": [1, 2, 3], "pushed": ["in:10", "in:20", "in:60"], "ends": "in"},
+    {"name": "two devices, both leave", "rows": [["join", 5, 10], ["join", 6, 20], ["leave", 5, 60], ["leave", 6, 61]], "reads": [1, 2, 3, 4], "pushed": ["in:10", "in:20", "in:60", "left:61"], "ends": "left"},
+    {"name": "the host opens the call and stays, the candidate leaves", "rows": [["join", 7, 5, true], ["join", 5, 10], ["leave", 5, 60]], "reads": [1, 2, 3], "pushed": ["in:5", "in:10", "left:60"], "ends": "left"},
+    {"name": "the host leaves before the join of the candidate is delivered", "rows": [["join", 7, 5, true], ["leave", 7, 60, true], ["join", 5, 10]], "reads": [1, 2, 3], "pushed": ["in:5", "left:60", "in:60"], "ends": "in"},
+    {"name": "a leave at 60 s and a rejoin at 58 s, delivered: join, leave, rejoin", "rows": [["join", 5, 10], ["leave", 5, 60], ["join", 6, 58]], "reads": [1, 2, 3], "pushed": ["in:10", "left:60", "in:60"], "ends": "in"},
+    {"name": "a leave at 60 s and a rejoin at 58 s, delivered: join, rejoin, leave", "rows": [["join", 5, 10], ["join", 6, 58], ["leave", 5, 60]], "reads": [1, 2, 3], "pushed": ["in:10", "in:58", "in:60"], "ends": "in"},
+    {"name": "a leave at 60 s and a rejoin at 58 s, delivered: leave, join, rejoin", "rows": [["leave", 5, 60], ["join", 5, 10], ["join", 6, 58]], "reads": [1, 2, 3], "pushed": ["left:60", "in:60"], "ends": "in"},
+    {"name": "a leave at 60 s and a rejoin at 58 s, delivered: leave, rejoin, join", "rows": [["leave", 5, 60], ["join", 6, 58], ["join", 5, 10]], "reads": [1, 2, 3], "pushed": ["in:60", "in:60"], "ends": "in"},
+    {"name": "a leave at 60 s and a rejoin at 58 s, delivered: rejoin, join, leave", "rows": [["join", 6, 58], ["join", 5, 10], ["leave", 5, 60]], "reads": [1, 2, 3], "pushed": ["in:58", "in:58", "in:60"], "ends": "in"},
+    {"name": "a leave at 60 s and a rejoin at 58 s, delivered: rejoin, leave, join", "rows": [["join", 6, 58], ["leave", 5, 60], ["join", 5, 10]], "reads": [1, 2, 3], "pushed": ["in:58", "in:60", "in:60"], "ends": "in"},
+    {"name": "a leave at 60 s and a rejoin at 60 s, delivered: join, leave, rejoin", "rows": [["join", 5, 10], ["leave", 5, 60], ["join", 6, 60]], "reads": [1, 2, 3], "pushed": ["in:10", "left:60", "in:60"], "ends": "in"},
+    {"name": "a leave at 60 s and a rejoin at 60 s, delivered: join, rejoin, leave", "rows": [["join", 5, 10], ["join", 6, 60], ["leave", 5, 60]], "reads": [1, 2, 3], "pushed": ["in:10", "in:60", "in:60"], "ends": "in"},
+    {"name": "a leave at 60 s and a rejoin at 60 s, delivered: leave, join, rejoin", "rows": [["leave", 5, 60], ["join", 5, 10], ["join", 6, 60]], "reads": [1, 2, 3], "pushed": ["left:60", "in:60"], "ends": "in"},
+    {"name": "a leave at 60 s and a rejoin at 60 s, delivered: leave, rejoin, join", "rows": [["leave", 5, 60], ["join", 6, 60], ["join", 5, 10]], "reads": [1, 2, 3], "pushed": ["in:60", "in:60"], "ends": "in"},
+    {"name": "a leave at 60 s and a rejoin at 60 s, delivered: rejoin, join, leave", "rows": [["join", 6, 60], ["join", 5, 10], ["leave", 5, 60]], "reads": [1, 2, 3], "pushed": ["in:60", "in:60", "in:60"], "ends": "in"},
+    {"name": "a leave at 60 s and a rejoin at 60 s, delivered: rejoin, leave, join", "rows": [["join", 6, 60], ["leave", 5, 60], ["join", 5, 10]], "reads": [1, 2, 3], "pushed": ["in:60", "in:60", "in:60"], "ends": "in"},
+    {"name": "a leave at 60 s and a rejoin at 62 s, delivered: join, leave, rejoin", "rows": [["join", 5, 10], ["leave", 5, 60], ["join", 6, 62]], "reads": [1, 2, 3], "pushed": ["in:10", "left:60", "in:62"], "ends": "in"},
+    {"name": "a leave at 60 s and a rejoin at 62 s, delivered: join, rejoin, leave", "rows": [["join", 5, 10], ["join", 6, 62], ["leave", 5, 60]], "reads": [1, 2, 3], "pushed": ["in:10", "in:62", "in:62"], "ends": "in"},
+    {"name": "a leave at 60 s and a rejoin at 62 s, delivered: leave, join, rejoin", "rows": [["leave", 5, 60], ["join", 5, 10], ["join", 6, 62]], "reads": [1, 2, 3], "pushed": ["left:60", "in:62"], "ends": "in"},
+    {"name": "a leave at 60 s and a rejoin at 62 s, delivered: leave, rejoin, join", "rows": [["leave", 5, 60], ["join", 6, 62], ["join", 5, 10]], "reads": [1, 2, 3], "pushed": ["in:62", "in:62"], "ends": "in"},
+    {"name": "a leave at 60 s and a rejoin at 62 s, delivered: rejoin, join, leave", "rows": [["join", 6, 62], ["join", 5, 10], ["leave", 5, 60]], "reads": [1, 2, 3], "pushed": ["in:62", "in:62", "in:62"], "ends": "in"},
+    {"name": "a leave at 60 s and a rejoin at 62 s, delivered: rejoin, leave, join", "rows": [["join", 6, 62], ["leave", 5, 60], ["join", 5, 10]], "reads": [1, 2, 3], "pushed": ["in:62", "in:62", "in:62"], "ends": "in"}
+  ]
+}

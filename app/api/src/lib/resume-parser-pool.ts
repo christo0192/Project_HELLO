@@ -24,6 +24,7 @@ import {
   type ParserConfig,
   type ParserResult,
 } from './resume-parser.js';
+import type { ClamScanGate } from './malware-scanner.js';
 
 export type ParseFn = (buf: Buffer, mime: string, config?: ParserConfig) => Promise<ParserResult>;
 
@@ -89,6 +90,27 @@ interface PendingTask {
   resolve: (r: ParserResult) => void;
   reject: (e: unknown) => void;
   enqueuedAt: number;
+}
+
+/**
+ * The parser in the scanner's place, so that this parser and a scan never run at the same time: a `clamscan` holds
+ * about 1 GB and a parser child may take 512 MB more, on a 2 GB machine. When its turn does not come, the document
+ * was not looked at, which is what {@link ParserOverloadError} says; ingestion then puts the job back in the queue.
+ */
+export function parseInScannersPlace(
+  gate: Pick<ClamScanGate, 'acquire'>,
+  waitMs: number,
+  parse: ParseFn = parseResume,
+): ParseFn {
+  return async (buf, mime, config) => {
+    const release = await gate.acquire(waitMs);
+    if (!release) throw new ParserOverloadError();
+    try {
+      return await parse(buf, mime, config);
+    } finally {
+      release();
+    }
+  };
 }
 
 export function createResumeParserPool(options: ResumeParserPoolOptions = {}): ResumeParserPool {

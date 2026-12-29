@@ -1799,6 +1799,14 @@ begin
           '2026-11-30 00:00:00+00');
   perform _r1_meet_public_tests.assert('T2-B a completed phone engagement: eligible',
     _r1_meet_public_tests.pre(350) = 'eligible', _r1_meet_public_tests.pre(350));
+  -- 0268: they wrote or rang in after their calls were over; nothing dials that round until they ask for a call.
+  insert into screening_v2.phone_engagements (application_link_id, candidate_id, role_id, cycle_number, state, state_reason, inbound_only)
+  values (v_link, _r1_meet_public_tests.id(10, 350), _r1_meet_public_tests.id(2, 1), 2, 'eligible', 'inbound_waiting', true);
+  perform _r1_meet_public_tests.assert('T2-B a waiting round of a finished phone screening: eligible',
+    _r1_meet_public_tests.pre(350) = 'eligible', _r1_meet_public_tests.pre(350));
+  update screening_v2.phone_engagements set inbound_only = false, state_reason = null where application_link_id = v_link and cycle_number = 2;
+  perform _r1_meet_public_tests.assert('T2-B once a call was asked for: phone_engagement_active',
+    _r1_meet_public_tests.pre(350) = 'phone_engagement_active', _r1_meet_public_tests.pre(350));
 
   -- 9. phone_assessment_pending (the 0128 predicate); a settled job holds nothing.
   perform _r1_meet_public_tests.candidate(351);

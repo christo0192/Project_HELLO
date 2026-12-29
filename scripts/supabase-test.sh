@@ -28,6 +28,22 @@ log() { printf '[supabase-ci] %s %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 supabase_cli() {
   npx --yes "supabase@${SUPABASE_CLI_VERSION}" --workdir app "$@"
 }
+# The local ports are in the range the system also uses for outgoing connections, so now and then one of them is
+# taken for a moment. Only that is tried again, twice, after a pause; any other failed start, such as a migration
+# that does not apply, fails at once.
+start_supabase() {
+  local attempt output
+  output="$(mktemp)"
+  for attempt in 1 2 3; do
+    if supabase_cli start 2>&1 | tee "$output"; then rm -f "$output"; return 0; fi
+    if [ "$attempt" -eq 3 ] || ! grep -q 'address already in use' "$output"; then break; fi
+    log "A local port was taken; start ${attempt} of 3 failed. Trying again..."
+    supabase_cli stop --no-backup >/dev/null 2>&1 || true
+    sleep "$((attempt * 15))"
+  done
+  rm -f "$output"
+  return 1
+}
 cleanup() {
   supabase_cli stop --no-backup >/dev/null 2>&1 || true
   rm -f "$RESULTS_FILE"
@@ -50,7 +66,7 @@ command -v curl >/dev/null || { log 'ERROR: curl is required.'; exit 1; }
 docker info >/dev/null 2>&1 || { log 'ERROR: Docker is not running.'; exit 1; }
 
 log "Starting local Supabase with CLI ${SUPABASE_CLI_VERSION}..."
-supabase_cli start
+start_supabase
 
 log 'Resetting the database — this also applies config.toml-enabled seed...'
 supabase_cli db reset
@@ -1352,6 +1368,18 @@ if [ "${PIPESTATUS[0]}" -ne 0 ]; then
   exit 1
 fi
 log '0245: PASS - candidate accent scores assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
+# 0262: nobody but the server executes a function of screening_v2 (four row-rule helpers excepted), a new
+# function starts closed, and the three functions that empty a table run over the login of the API.
+# =====================================================================
+log '0262: closed rights and bounded deletes assertions...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-closed-rights.sh 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0262 closed rights and bounded deletes assertions FAILED.'
+  exit 1
+fi
+log '0262: PASS - closed rights and bounded deletes assertions ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
 # 0232: LiveKit Cloud usage meter - the SIP and WebRTC sums, the start-up seconds, the selfhost exclusion,

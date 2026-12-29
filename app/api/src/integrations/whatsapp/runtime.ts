@@ -99,6 +99,8 @@ export interface WhatsappRuntimeOptions {
   lexyPreflight?: ((ashbyApplicationId: string | null | undefined) => Promise<LexyPreflightResult>) | null;
   /** Test seam: what a chat settle calls to wake the sender. Default: the process wake bus `whatsapp:sender`. */
   wakeSender?: () => void;
+  /** 0268 test seam: what a sent "I'll call you" wakes. Default: the process wake bus `phone:due`. */
+  wakeDue?: () => void;
   /** M057 test seam: the Bot knowledge reads (one per chat turn). */
   knowledgeStore?: Pick<KnowledgeStore, 'forThread' | 'forInvite'>;
   /** M067 test seam: the claim and the reading queue of the daily check. */
@@ -269,6 +271,7 @@ export function createWhatsappRuntime(options: WhatsappRuntimeOptions = {}): Wha
         planScope: () => whatsappPlanScope(env),
         clock,
         log,
+        onCallTold: options.wakeDue ?? (() => { wake('phone:due'); }),
         lexy: {
           store: lexyStore,
           active: () => whatsappLexyFirstMessagesActive(c),

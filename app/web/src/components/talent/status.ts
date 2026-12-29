@@ -468,8 +468,8 @@ const ENGAGEMENT_REASON_LABELS: Readonly<Record<string, string>> = {
   whatsapp_undeliverable: 'The WhatsApp message could not be delivered, so Christy did not call.',
   whatsapp_opt_out: 'Stopped on WhatsApp',
   rejected_twice: 'Declined our calls twice',
-  // 0256: the candidate called us. The first two are an open cycle nobody dials.
-  inbound_waiting: 'Called in after being closed; waiting for a call request',
+  // 0256: the candidate called us; 0268: or wrote on WhatsApp. The first two are an open cycle nobody dials.
+  inbound_waiting: 'Got in touch after being closed; waiting for a call request',
   inbound_opted_out: 'Opted out; called in; never dialled',
   inbound_wrong_person: 'Inbound caller said wrong person',
   inbound_opt_out: 'Opted out on an inbound call',

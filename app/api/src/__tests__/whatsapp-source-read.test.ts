@@ -29,7 +29,6 @@ function deps(answers: Record<string, TransportResult>, more: Partial<SourceRead
     resolve: async () => ['93.184.216.34'],
     transport: async (r) => { urls.push(r.url); return answers[r.url] ?? { kind: 'error', status: 404 }; },
     scanner: { name: 'fake', scan: async (): Promise<ScanResult> => ({ safe: true, status: 'clean', detail: '' }) },
-    tryAcquireScan: () => () => undefined,
     sleep: async () => undefined,
     ...more,
   };
@@ -273,15 +272,10 @@ describe('the virus check (S12)', () => {
     expect(await read({ scanner: answer(status), parse })).toEqual({ ok: false, code });
     expect(parse).not.toHaveBeenCalled();
   });
-  it('starts only when no scan runs, waits in steps, gives the place back also after an error', async () => {
-    const release = vi.fn();
-    const sleep = vi.fn(async () => undefined);
-    let busy = 3;
-    expect(await read({ sleep, tryAcquireScan: () => (busy-- > 0 ? null : release), scanner: { name: 'x', scan: async () => { throw new Error('boom'); } } })).toEqual({ ok: false, code: 'scan_unavailable' });
-    expect([sleep.mock.calls.length, release.mock.calls.length]).toEqual([3, 1]);
-    const scan = vi.fn();
-    expect(await read({ sleep, scanWaitMs: 10_000, tryAcquireScan: () => null, scanner: { name: 'x', scan } })).toEqual({ ok: false, code: 'scan_busy' });
-    expect(scan).not.toHaveBeenCalled();
+  it('a scanner that breaks is not a pass', async () => {
+    const parse = vi.fn();
+    expect(await read({ parse, scanner: { name: 'x', scan: async () => { throw new Error('boom'); } } })).toEqual({ ok: false, code: 'scan_unavailable' });
+    expect(parse).not.toHaveBeenCalled();
   });
 });
 

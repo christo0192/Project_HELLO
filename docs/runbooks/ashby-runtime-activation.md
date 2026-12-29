@@ -165,8 +165,9 @@ file whatever its database age.
   what the publisher advertises in DNS (see below).
 - **Scanning is process-wide serialized with bounded backpressure.** Loading a
   real database costs roughly 1 GiB per `clamscan`; concurrent processes can OOM
-  the 2 GiB Fly machine. One scan runs, at most two wait, and excess work fails
-  closed as `scanner_busy`. The 120 s binary timeout covers measured shared-CPU
+  the 2 GiB Fly machine. One scan runs, at most three turns wait, and excess work
+  fails closed as `scanner_busy`. Files that wait share one `clamscan` (at most
+  four); the Ashby parser child waits in the same line. The 120 s binary timeout covers measured shared-CPU
   cold loads. Health additionally runs a cached real-binary EICAR capability
   proof, so fresh headers alone can never produce `scanner.ready: true`.
 

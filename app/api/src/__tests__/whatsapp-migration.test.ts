@@ -106,6 +106,10 @@ describe('0216 / 0217 placement', () => {
     // 0267 (no offer of a call while calls are held) re-declares the yes answer, 0216's body plus one line;
     // whatsapp-offer-held-migration.test.ts pins that.
     const held = new Set(['whatsapp_yes_reply_code']);
+    // 0268 (a call the candidate asks for) re-declares these ten, each the newest body with only its marked 0268 places
+    // changed; whatsapp-asked-call.test.ts pins that.
+    const asked = new Set(['phone_due_row_dialable', 'phone_route_admit', 'phone_whatsapp_gate', 'whatsapp_apply_statuses', 'whatsapp_claim',
+      'whatsapp_plan', 'whatsapp_queue_reply', 'whatsapp_reconcile', 'whatsapp_record_inbound', 'whatsapp_settle']);
     const all = files();
     for (const later of all.slice(all.indexOf(FILE_0217) + 1)) {
       const text = read(later);
@@ -120,6 +124,7 @@ describe('0216 / 0217 placement', () => {
         if (later === '0260_whatsapp_natural_chat.sql' && natural.has(name)) continue;
         if (later === '0261_whatsapp_natural_times.sql' && times.has(name)) continue;
         if (later === '0267_whatsapp_call_offer_held.sql' && held.has(name)) continue;
+        if (later === '0268_whatsapp_ask_for_call.sql' && asked.has(name)) continue;
         expect(text, `${later} ${name}`).not.toContain(`function screening_v2.${name}(`);
       }
     }

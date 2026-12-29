@@ -351,7 +351,9 @@ describe('CandidatesPage, server mode', () => {
     expect(await screen.findByText('Updating counts…')).toBeInTheDocument();
     expect(screen.queryByText(/Updating 4/)).not.toBeInTheDocument();
     expect(await screen.findByText('Counts may be a few seconds behind.', undefined, { timeout: 4000 })).toBeInTheDocument();
-    const before = calls('/api/candidates/facets').length;
+    // The line shows as the one re-ask is sent, so wait for that request before counting the button's own.
+    await waitFor(() => expect(calls('/api/candidates/facets').length).toBe(2));
+    const before = 2;
     await userEvent.setup().click(screen.getByRole('button', { name: 'Refresh' }));
     await waitFor(() => expect(calls('/api/candidates/facets').length).toBe(before + 1));
   });

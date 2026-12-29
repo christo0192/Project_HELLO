@@ -520,7 +520,7 @@ begin
       for z in 22..60 loop perform screening_v2.whatsapp_tap_followups(_wn.at(d, z), 50); end loop;
       perform _wn.ok(s, k || '/silent', _wn.all_replies(e) = x, _wn.last_reply(e));
     elsif k = 'now_again' then
-      q := _wn.say(e, 'now', _wn.at(d, 23));
+      q := _wn.say(e, 'now', _wn.at(d, 23)); perform _wn.send_all(_wn.at(d, 23));   -- 0268: it rings once our reply was sent
       perform _wn.ok(s, k || '/ends_the_hold', _wn.last_reply(e) = 'tap_calling' and (_wn.thread(e)).deferred_until is null
         and _wn.gate(e, _wn.at(d, 23)) = 'ok' and _wn.untrue(e, _wn.at(d, 23)) is null, q::text || _wn.last_reply(e));
     else
@@ -658,7 +658,8 @@ begin
     if k = 'other' then
       perform _wn.titled(e, 'Sales Associate'); b := _wn.second(e, 'wt-t14b' || n, 'Support Associate', _wn.at(d, 1));
       perform _wn.times_press(e, _wn.at(d, 28)); perform _wn.send_all(_wn.at(d, 28));
-      perform _wn.attempt(b, _wn.at(d, 29), 'ended', 'no_answer', false);
+      -- both calls of the day are used on the other application (since 0268 they may ask for the second one)
+      perform _wn.attempt(b, _wn.at(d, 28), 'ended', 'no_answer', false); perform _wn.attempt(b, _wn.at(d, 29), 'ended', 'no_answer', false);
     elsif k = 'drop' then
       perform _wn.attempt(e, _wn.at(d, 5), 'ended', 'disconnected', true);
       update screening_v2.phone_engagements set state = 'dialing' where id = e; update screening_v2.phone_engagements set state = 'in_call' where id = e;
@@ -826,7 +827,7 @@ begin
           perform _wn.whens(e, '4', jsonb_build_object('k', 'at', 'slot', _wn.s12(_wn.ist(d, '16:00'))), _wn.at(d, 60));
           perform _wn.ok(s, f, (_wn.thread(e)).deferred_until = _wn.ist(d, '16:00'), (_wn.thread(e)).deferred_until::text);
         when 'now' then
-          q := _wn.say(e, 'now', _wn.at(d, 60));
+          q := _wn.say(e, 'now', _wn.at(d, 60)); perform _wn.send_all(_wn.at(d, 60));   -- 0268: it rings once our reply was sent
           perform _wn.ok(s, f, _wn.gate(e, _wn.at(d, 60)) = 'ok' and _wn.last_reply(e) = 'tap_calling' and _wn.untrue(e, _wn.at(d, 60)) is null, q::text);
         else null;
       end case;

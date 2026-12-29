@@ -691,6 +691,9 @@ class MeetMediaMixin:
                 # as its answer.
                 engine.end_question_lapsed()
                 engine.wrap_question_lapsed(self.machine.roleplay_elapsed)  # type: ignore[attr-defined]
+            if not at_start and await self._media_before_resume():
+                self._restart_silence_window()  # type: ignore[attr-defined]
+                return self._stop_outcome()  # type: ignore[attr-defined]
             await self._media_say(START_RESUME_LINE if at_start else RESUME_LINE, "L-MEDIA-RESUME")
             face_next = (
                 getattr(self, "_face", None) is not None
@@ -710,6 +713,11 @@ class MeetMediaMixin:
             return None
         finally:
             self._media_holding = False
+
+    async def _media_before_resume(self) -> bool:
+        """STRUCTURED hook (r1_structured_held): True when what the candidate said in the pause leaves
+        nothing to resume with (no resume line, no question again).  The role-play: never."""
+        return False
 
     def _media_end_outcome(self) -> str:
         """``media_off`` (the attempt outcome the API reads to end the Meet call for good, 0159), or

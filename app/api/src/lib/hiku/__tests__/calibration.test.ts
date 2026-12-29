@@ -246,6 +246,8 @@ describe('job.pipeline: the plain reasons (pure)', () => {
       // An exhausted completed / same_day_retry_due cycle whose last dial was busy is not waiting for a score.
       [{ engagement: { state: 'completed', reason: 'same_day_retry_due', nextEligibleAt: null, noAnswerAttempts: 3 }, lastAttempt: { outcome: 'busy', answered: false } }, 'attempts_used_up', false],
       [{ engagement: { state: 'pending_prereqs', reason: 'consent_expired', nextEligibleAt: null, noAnswerAttempts: 0 } }, 'other', false],
+      // They got in touch after their calls were over (0256, 0268): nothing dials the round until they ask for a call.
+      [{ engagement: { state: 'eligible', reason: 'inbound_waiting', nextEligibleAt: null, noAnswerAttempts: 0 }, lastAttempt: null }, 'other', false],
     ];
     for (const [over, reason, will] of cases) {
       const v = classifyInProcess(person(1, over), live);

@@ -1009,6 +1009,12 @@ describe('M035 S05: the calendar ports', () => {
   });
 });
 
+describe('the candidate-left push of the lane (owner call 2026-12-28)', () => {
+  it('is wired in production, with no switch', async () => {
+    expect(typeof (await flowDepsOf(world())).candidatePresence?.push).toBe('function');
+  });
+});
+
 describe('M035 S11: the tag ports of the lane', () => {
   const tagFactory = vi.mocked(createR1MeetAshbyTagPort);
 

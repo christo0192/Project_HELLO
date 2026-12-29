@@ -229,6 +229,52 @@ describe('fail-closed on an ambiguous or non-armable existing engagement', () =>
   });
 });
 
+describe('a waiting round (the candidate wrote or rang after their calls were over; nothing dials it)', () => {
+  const waiting = { id: ENGAGEMENT_ID_2, state: 'eligible', application_link_id: LINK_B, cycle_number: 2, inbound_only: true };
+
+  it('is taken over by the rescreen, then armed: arming it as it is would never ring', async () => {
+    mockFrom.mockReturnValueOnce(chainable({ data: [waiting], error: null }));
+    mockRpc.mockResolvedValueOnce({ data: { status: 'ok', engagement_id: ENGAGEMENT_ID_2, cycle_number: 2, prerequisite_status: 'eligible' }, error: null });
+    mockRpc.mockResolvedValueOnce(armOk);
+
+    const res = await request(makeApp())
+      .post(`/api/candidates/${CANDIDATE_ID}/phone-test-gate`)
+      .send({ request_id: REQUEST_ID });
+
+    expect(res.status).toBe(202);
+    expect(res.body).toMatchObject({ ok: true, status: 'armed', engagement_id: ENGAGEMENT_ID_2, cycle_number: 2 });
+    expect(rpcNames()).toEqual(['request_phone_rescreen', 'arm_phone_test_gate']);
+  });
+
+  it('does not make the one real round of another application ambiguous', async () => {
+    mockFrom.mockReturnValueOnce(chainable({
+      data: [{ id: ENGAGEMENT_ID, state: 'scheduled', application_link_id: LINK_A, cycle_number: 1, inbound_only: false }, waiting],
+      error: null,
+    }));
+    mockRpc.mockResolvedValueOnce(armOk);
+
+    const res = await request(makeApp())
+      .post(`/api/candidates/${CANDIDATE_ID}/phone-test-gate`)
+      .send({ request_id: REQUEST_ID });
+
+    expect(res.status).toBe(202);
+    expect(res.body).toMatchObject({ status: 'armed', engagement_id: ENGAGEMENT_ID });
+    expect(rpcNames()).toEqual(['arm_phone_test_gate']);
+  });
+
+  it('in a live call it is a round like any other: not armable', async () => {
+    mockFrom.mockReturnValueOnce(chainable({ data: [{ ...waiting, state: 'in_call' }], error: null }));
+
+    const res = await request(makeApp())
+      .post(`/api/candidates/${CANDIDATE_ID}/phone-test-gate`)
+      .send({ request_id: REQUEST_ID });
+
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ error: 'phone_test_gate_engagement_not_armable', state: 'in_call' });
+    expect(rpcNames()).toEqual([]);
+  });
+});
+
 describe('no active engagement falls back to the original rescreen path', () => {
   it('when the candidate has no non-terminal engagement, request_phone_rescreen then arm are both called', async () => {
     // Zero non-terminal engagements.

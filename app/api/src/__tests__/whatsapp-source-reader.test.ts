@@ -26,7 +26,6 @@ async function run(options: { file?: { buffer: Buffer; originalname: string }; n
     resolve: async () => ['93.184.216.34'],
     transport: async () => ok(Buffer.from(PAGE), 'text/html; charset=utf-8'),
     scanner: { name: 'fake', scan: async () => ({ safe: true, status: 'clean', detail: '' }) },
-    tryAcquireScan: () => () => undefined,
     sleep: async () => undefined,
     ...options.net,
   });
@@ -67,10 +66,9 @@ describe('a reading from end to end', () => {
     expect(await run({ net: { resolve: async () => ['10.0.0.5'], transport } })).toMatchObject({ fn: 'whatsapp_source_read_failed', args: { p_code: 'refused_address', p_host: null } });
     expect(transport).not.toHaveBeenCalled();
   });
-  it('S12: while another scan runs a file waits and then says so; it never takes the scan', async () => {
-    const scan = vi.fn();
-    const r = await run({ file: { buffer: benefitsPdf(), originalname: 'benefits.pdf' }, net: { tryAcquireScan: () => null, scanWaitMs: 5, sleep: (ms) => new Promise((d) => { setTimeout(d, Math.min(ms, 10)); }), scanner: { name: 'fake', scan } } });
+  it('S12: a file whose turn at the scanner did not come says so', async () => {
+    const scan = async () => ({ safe: false, status: 'scanner_busy' as const, detail: '' });
+    const r = await run({ file: { buffer: benefitsPdf(), originalname: 'benefits.pdf' }, net: { scanner: { name: 'fake', scan } } });
     expect(r).toMatchObject({ fn: 'whatsapp_source_read_failed', args: { p_code: 'scan_busy' } });
-    expect(scan).not.toHaveBeenCalled();
   });
 });

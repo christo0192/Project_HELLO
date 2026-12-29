@@ -120,8 +120,8 @@ export const PHONE_PROGRESS_REASON_ALLOWLIST = [
   'whatsapp_no_reply',
   'whatsapp_undeliverable',
   'whatsapp_opt_out',
-  // 0256: an open cycle the candidate opened by calling us after an earlier one was closed. Nobody dials
-  // it until they consent or ask for a call; the second never, the person is on the do-not-call list.
+  // 0256: an open cycle the candidate opened by calling us (0268: or by writing on WhatsApp) after an earlier one was
+  // closed. Nobody dials it until they consent or ask for a call; the second never, the person is on the do-not-call list.
   'inbound_waiting',
   'inbound_opted_out',
   // 0256, from the newest attempt's `inbound_note` (not a stored state_reason): what was said on a call

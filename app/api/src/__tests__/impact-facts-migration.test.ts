@@ -252,12 +252,12 @@ describe('0190 hardening and registration', () => {
     }
   });
 
-  it('is registered in the two migration list tests and the three phone guard tests', () => {
-    for (const t of ['ashby-business-impact-migration.test.ts', 'ashby-pipeline-progress-migration.test.ts']) {
-      expect(readFileSync(path.join(HERE, t), 'utf8')).toContain(`'${FILE}',`);
-    }
-    for (const t of ['phone-0114-scaffold.test.ts', 'phone-0125-scaffold.test.ts', 'phone-0130-intake.test.ts']) {
-      expect(readFileSync(path.join(HERE, t), 'utf8')).toContain('^0190_impact_application_facts\\.sql$');
+  it('is reviewed in the five guard tests, whose scanner cannot read which tables its functions arm', () => {
+    for (const t of [
+      'ashby-business-impact-migration.test.ts', 'ashby-pipeline-progress-migration.test.ts',
+      'phone-0114-scaffold.test.ts', 'phone-0125-scaffold.test.ts', 'phone-0130-intake.test.ts',
+    ]) {
+      expect(readFileSync(path.join(HERE, t), 'utf8'), t).toContain(`'${FILE}': '`);
     }
   });
 

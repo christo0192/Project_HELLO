@@ -5,11 +5,10 @@
  * value, B1..B4 prove the refusal logic at a lowered boundary, and F1 restores the shipped value
  * and admits through it. This file keeps the migration to exactly what it claims.
  *
- * It also makes a structural relaxation sound. The 0114, 0125 and 0130 scaffold tests set aside
- * every `_phone_fleet_daily_cap_<n>.sql` file, as they set aside R1 files, when they check that
- * their migration is the newest non-R1 one. That is safe only while such a file redeclares nothing
- * but this constant, which no newest-first extractor reads. The last block pins that for every
- * file with the infix, so a future cap migration that slips in anything else turns this red.
+ * It also backs an entry of the 0114 scaffold test, which lets a `_phone_fleet_daily_cap_<n>.sql`
+ * file re-declare a phone function without registering it. That is safe only while such a file
+ * redeclares nothing but this constant, which no newest-first extractor reads. The last block pins
+ * that for every file with the infix, so a future cap migration that slips in anything else turns this red.
  */
 import { describe, expect, it } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
