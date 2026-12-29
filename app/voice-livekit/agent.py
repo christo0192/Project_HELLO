@@ -3287,37 +3287,42 @@ PHONE_ANSWER_THEIR_QUESTION_LEAD = (
     "The candidate's turn also carried a question for you. "
     + _PHONE_ANSWER_LIMITS + "Then, in the same reply: "
 )
-#: M061: what an answer is. In whole calls with the real model her reply
-#: passed over questions the reader had found: she repeated their words or felt
-#: with them, and went on. Every reply to a question the reader found has this.
-_PHONE_READER_ANSWER = (
-    "Your FIRST sentence tells them exactly that; this goes before every other rule about how to open a reply. "
-    "Look for it in what you know about this role (role focus, recruiter guidance, role facts) and say what is "
-    "there. Only if nothing is there about it, your first sentence says plainly that you don't have that detail "
-    "and that the hiring team can tell them. Repeating their words, sympathy or a joke is not an answer. "
+#: M061: what the recruiter wrote for her eyes only. It stands in the same
+#: guidance as what she may tell, so every lead that sends her there says this.
+_PHONE_READER_PRIVATE = (
     "Some of the recruiter guidance is for you alone: pay limits and budgets, notice or other limits, how people "
     "are judged, why others were not taken, and whatever it tells you not to mention. If their question is about "
     "one of these, do not say what is there, and do not hint whether they fit: your first sentence says that the "
     "hiring team can tell them. "
 )
+#: M061: every reply to a question the reader found has this. In whole calls
+#: with the real model she repeated their words or felt with them, and went on.
 PHONE_READER_ASKS = (
-    "The candidate wants to know something from your side, even if it does not sound like a question: "
-    "speech to text drops question marks, and people also ask by naming a condition, a cost or a worry that "
-    "your side decides, or by saying that you should go first. Work out what it is. "
-    + _PHONE_READER_ANSWER
+    "In what they said the candidate wants something from YOUR side: a fact about this job, a condition they need, "
+    "a cost or a worry that your side decides, or for you to go first. It may not sound like a question, because "
+    "speech to text drops question marks. Before you write anything, find that one thing and look it up in what "
+    "you know about this role: role focus, recruiter guidance, role facts. Open your reply with the fact that "
+    "settles it, said directly to them. If nothing there is about it, open with this instead: you don't have that "
+    "detail, and the hiring team can tell them. "
+    + _PHONE_READER_PRIVATE
+    + "Do not open by reacting to what they said, by repeating it, by sympathising or with a joke, whatever the "
+    "rules below say about opening. "
 )
 #: The reader's own lead of a turn that also settled, or did not settle, her question.
 PHONE_READER_ANSWER_LEAD = PHONE_READER_ASKS + _PHONE_ANSWER_LIMITS + "Then, in the same reply: "
 #: M061: the turn reader found no question. It can miss one, and the model that
 #: words the reply reads the same turn: this is what it does if it sees one.
 PHONE_ANSWER_IF_ASKED_LEAD = (
-    "Read the candidate's last words once more before you reply. Speech to text drops question marks, so a "
-    "question can look like a plain statement: words about the job, the pay, the place, the people or the "
-    "company YOU are calling for, which they cannot know themselves, or a condition, a cost or a worry that "
-    "your side decides. If there is such a question in them: "
-    + _PHONE_READER_ANSWER + _PHONE_ANSWER_LIMITS
-    + "If there is none, because they only answer you or talk about themselves and their own work, say "
-    "nothing about this. Then, in the same reply: "
+    "The candidate's last words may hold a question that does not look like one, because speech to text drops "
+    "question marks. Check two things. Did they say something about the job, the pay, the place, the people, the "
+    "product or the company YOU are calling for, which only your side can confirm? Did they name a condition, a "
+    "cost or a worry that your side decides? If so, look it up in what you know about this role (role focus, "
+    "recruiter guidance, role facts) and open your reply with the fact that settles it, whatever the rules below "
+    "say about opening. If nothing there is about it, open with this instead: you don't have that detail, and the "
+    "hiring team can tell them. "
+    + _PHONE_READER_PRIVATE + _PHONE_ANSWER_LIMITS
+    + "If they only answered you or spoke about themselves and the places they have worked at, say nothing about "
+    "this and mention nothing you know about this role. Then, in the same reply: "
 )
 
 #: Cap on the carried partial Q&A question (characters) and on the authored

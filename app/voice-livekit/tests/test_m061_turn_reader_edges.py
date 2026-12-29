@@ -465,9 +465,13 @@ class TestTheNetUnderAMissedQuestion(_Edge):
         for text in (AGENT.PHONE_ANSWER_IF_ASKED_LEAD, AGENT.PHONE_READER_ANSWER_LEAD):
             self.assertIn(limits, text)
         for text in (AGENT.PHONE_ANSWER_IF_ASKED_LEAD, AGENT.PHONE_READER_ASKS):
-            self.assertIn("is not an answer", text)  # repeating their words, sympathy, a joke
+            self.assertIn("pen your reply with the fact that settles it", text)
+            self.assertIn("the hiring team can tell them", text)
             self.assertIn("is for you alone", text)  # the recruiter's limits and notes
-        self.assertIn("say nothing about this", AGENT.PHONE_ANSWER_IF_ASKED_LEAD)
+            self.assertIn("how people are judged", text)
+            self.assertNotIn("in what you know about this role (role focus, recruiter guidance, role facts) and say what", text)
+        self.assertIn("by repeating it, by sympathising or with a joke", AGENT.PHONE_READER_ASKS)
+        self.assertIn("say nothing about this and mention nothing you know about this role", AGENT.PHONE_ANSWER_IF_ASKED_LEAD)
 
 
 class TestEveryReplyToAQuestionSaysWhatAnAnswerIs(_Edge):
