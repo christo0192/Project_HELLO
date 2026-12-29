@@ -468,7 +468,8 @@ class TestTheNetUnderAMissedQuestion(_Edge):
             self.assertIn("pen your reply with the fact that settles it", text)
             self.assertIn("the hiring team can tell them", text)
             self.assertIn("Say that you don't have a detail ONLY when it is not there", text)
-            self.assertIn("ever guess", text)
+            self.assertIn("ever guess, and never make up how something is done here", text)
+            self.assertIn("do not say what is there, not even in general words", text)
             self.assertIn("is for you alone", text)  # the recruiter's limits and notes
             self.assertIn("how people are judged", text)
             self.assertNotIn("in what you know about this role (role focus, recruiter guidance, role facts) and say what", text)

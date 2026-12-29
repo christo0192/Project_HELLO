@@ -3292,8 +3292,8 @@ PHONE_ANSWER_THEIR_QUESTION_LEAD = (
 _PHONE_READER_PRIVATE = (
     "Some of the recruiter guidance is for you alone: pay limits and budgets, notice or other limits, how people "
     "are judged, why others were not taken, interview rounds that are named only there, and whatever it tells you "
-    "not to mention. If their question is about one of these, do not say what is there, and do not hint whether "
-    "they fit: your first sentence says that the hiring team can tell them. "
+    "not to mention. If their question is about one of these, do not say what is there, not even in general words, "
+    "and do not hint whether they fit: your first sentence says that the hiring team can tell them. "
 )
 #: M061: every reply to a question the reader found has this. In whole calls
 #: with the real model she repeated their words or felt with them, and went on.
@@ -3303,7 +3303,7 @@ PHONE_READER_ASKS = (
     "speech to text drops question marks. Before you write anything, find that one thing and look it up in what "
     "you know about this role: the role text, the role facts, the recruiter guidance. Open your reply with the "
     "fact that settles it, said directly to them. Say that you don't have a detail ONLY when it is not there; "
-    "then the hiring team can tell them. Never guess. "
+    "then the hiring team can tell them. Never guess, and never make up how something is done here. "
     + _PHONE_READER_PRIVATE
     + "Do not open by reacting to what they said, by repeating it, by sympathising or with a joke, whatever the "
     "rules below say about opening. "
@@ -3319,7 +3319,7 @@ PHONE_ANSWER_IF_ASKED_LEAD = (
     "cost or a worry that your side decides? If so, look it up in what you know about this role (the role text, "
     "the role facts, the recruiter guidance) and open your reply with the fact that settles it, whatever the rules "
     "below say about opening. Say that you don't have a detail ONLY when it is not there; then the hiring team can "
-    "tell them. Never guess. "
+    "tell them. Never guess, and never make up how something is done here. "
     + _PHONE_READER_PRIVATE + _PHONE_ANSWER_LIMITS
     + "If they only answered you or spoke about themselves and the places they have worked at, say nothing about "
     "this and mention nothing you know about this role. Then, in the same reply: "
