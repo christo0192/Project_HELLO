@@ -17402,7 +17402,10 @@ def phone_generated_objective_covered(speech: Any, objective_text: Any) -> bool:
     return any(anchor in question for anchor in matched)
 
 
-#: M061 (PHONE_TURN_READER on): the pay-word veto reads only what she asks.
+#: M061 (PHONE_TURN_READER on): the pay-word veto reads only what she asks,
+#: and the whole reply when it states or accepts pay. Over a finished reply:
+#: ``phone_streamed_tail_hard_veto(reply, objective, candidate_text=their_turn,
+#: casual_remark=PHONE_PAY_ASKED_ONLY) == "compensation_drift"``.
 PHONE_PAY_ASKED_ONLY = "asked_only"
 
 
@@ -17416,12 +17419,30 @@ def _compensation_drift_text(compact: str, casual_remark: bool | str) -> str:
     the whole text, exactly as before."""
     if casual_remark == PHONE_PAY_ASKED_ONLY:
         # M061: a question about pay need not carry a pay word ("you people
-        # must have a number in mind"); her answer to it does.
+        # must have a number in mind"); her answer to it does. A figure or a
+        # "that is fine" is no such answer: then the whole text, as before.
+        if phone_warm_facts.phone_states_pay(compact, _COMPENSATION_OBJECTIVE_RE):
+            return compact
         return phone_casual_acks.phone_asking_sentences(compact, phone_generated_question_act_count)
     if casual_remark is not True:
         return compact
     return phone_casual_acks.phone_casual_question_sentences(
         compact, phone_generated_question_act_count, _COMPENSATION_OBJECTIVE_RE,
+    )
+
+
+def _phone_pay_sentence_open(
+    text: str, objective_text: Any, candidate_text: Any, casual_remark: bool | str,
+) -> bool:
+    """M061: she named pay and the last sentence is still forming. Its end shows
+    whether she states a figure or asks for theirs: from there on whole
+    sentences only."""
+    return (
+        casual_remark == PHONE_PAY_ASKED_ONLY
+        and _COMPENSATION_OBJECTIVE_RE.search(text) is not None
+        and any(ch.isalpha() for ch in re.split(r"[.!?…]", text)[-1])
+        and not phone_is_compensation_objective(objective_text)
+        and not phone_candidate_introduced_compensation(candidate_text)
     )
 
 
@@ -17442,6 +17463,8 @@ def phone_generated_prefix_authorized(
         _COMPENSATION_OBJECTIVE_RE.search(_compensation_drift_text(compact, casual_remark))
         and not phone_is_compensation_objective(objective_text)
     ):
+        return False
+    if _phone_pay_sentence_open(compact, objective_text, None, casual_remark):
         return False
     return True
 
@@ -17664,6 +17687,10 @@ class PhoneStreamedTailGate:
             self._pending_texts.clear()
             return []
         if not any(ch.isalpha() for ch in held):
+            return []
+        if _phone_pay_sentence_open(
+            self.released + held, self._objective, self._candidate_text, self._casual_remark,
+        ):
             return []
         if (
             self._at_boundary(held) or len(held) >= _TAIL_HOLD_MAX_CHARS
@@ -22353,6 +22380,11 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                         (".", "!", "?", ",", ";", ":", "—", "–", "…")
                     )
                     if not at_boundary and len(segment) < _A0_LEADING_SEGMENT_MAX_CHARS:
+                        continue
+                    if _phone_pay_sentence_open(  # M061
+                        segment, objective, self._generation_candidate_text,
+                        m036_casual.get("casual_remark", False),
+                    ):
                         continue
                     # Evaluate the leading segment for the HARD content vetoes.
                     # `phone_streamed_leading_segment_safe` covers premature-close

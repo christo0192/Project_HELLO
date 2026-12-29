@@ -676,8 +676,10 @@ class TestPayInHerAnswerIsSpoken(_Edge):
 
     ASKED = "you people must have some number in mind already"
 
-    def spoken(self, reply, turn=None, env=None):
+    def spoken(self, reply, turn=None, env=None, size=None):
         said = []
+        pieces = [word + " " for word in reply.split(" ")] if size is None else [
+            reply[start:start + size] for start in range(0, len(reply), size)]
 
         async def call():
             class Base:
@@ -686,8 +688,8 @@ class TestPayInHerAnswerIsSpoken(_Edge):
 
                 async def llm_node(self, chat_ctx, tools, model_settings):
                     async def chunks():
-                        for word in reply.split(" "):
-                            yield word + " "
+                        for piece in pieces:
+                            yield piece
                     return chunks()
 
             agent = phone.phone_agent_class(Base)(
@@ -702,7 +704,7 @@ class TestPayInHerAnswerIsSpoken(_Edge):
                 settings = types.SimpleNamespace(tool_choice="auto")
                 said.append("".join([c async for c in agent.llm_node(None, [], settings) if isinstance(c, str)]).strip())
 
-        with patch.dict("os.environ", {"PHONE_M036_BUNDLE": "on"}):
+        with patch.dict("os.environ", {"PHONE_M036_BUNDLE": "on", "PHONE_STREAMED_TAIL_RECOVERY": "on"}):
             asyncio.run(call())
         return said
 
@@ -718,6 +720,61 @@ class TestPayInHerAnswerIsSpoken(_Edge):
                      "Could you tell me your expected CTC?"):
             for said in self.spoken("Good to know. " + asks):
                 self.assertNotRegex(said, "(?i)salary|ctc", asks)
+
+    #: Pay stated or accepted; the last ones name it in the sentence before.
+    STATED = (
+        "The salary is six LPA.", "Fifty thousand works for us, that salary is fine.",
+        "Your salary expectation fits our budget, so that is done.", "The package is 5.5 for this one.",
+        "The CTC goes up to twenty-five.", "You asked about the salary. It's thirty thousand a month.",
+        "I hear you on the salary. It fits our budget.")
+    ASKED_FOR = (
+        "What salary are you expecting, and which CRM tools have you used?",
+        "How much salary do you want, roughly?", "And which package are you on today, if I may ask?",
+        "I'd like to know what CTC you expect, and which CRM you used?")
+    #: What was spoken before the pay word came is spoken, as on main.
+    HALF = ("The salary, as far as I know, is six LPA.",
+            "So the salary for this one, if I am not mistaken about it, is around six.")
+
+    def test_she_never_states_or_accepts_pay_unasked(self):
+        """As on main, on every reply and however the stream is cut."""
+        for lead in ("", "Good to know. ", "Thanks, "):
+            for reply in self.STATED + self.ASKED_FOR + self.HALF:
+                for size in (None, 1, 4, 7, 400):
+                    with self.subTest(lead + reply, size=size):
+                        said = self.spoken(lead + reply, turn="okay", size=size)
+                        self.assertNotRegex(" ".join(said), "(?i)what|how much|which|LPA|CTC|package|budget|fine|"
+                                                            "thirty|twenty|5.5|six")
+                        if "You asked" not in reply and "I hear you" not in reply:
+                            self.assertEqual(said, self.spoken(lead + reply, turn="okay", env="off", size=size))
+
+    def test_what_they_named_first_is_as_on_main(self):
+        for reply in self.STATED:
+            for env in (None, "off"):
+                self.assertEqual(self.spoken(reply + " " + Q2, turn="my salary is six LPA", env=env),
+                                 [reply + " " + Q2] * 2)
+
+    def test_a_statement_without_a_figure_is_spoken(self):
+        for reply in ("I don't have how the salary is split, but the hiring team can tell you. ",
+                      "The hiring team can tell you about the pay, and about the salary. ",
+                      "That's one for the hiring team, the salary. ",
+                      "When you speak to the hiring team, they can tell you the salary. "):
+            for size in (None, 1, 4, 7, 400):
+                with self.subTest(reply, size=size):
+                    self.assertEqual(self.spoken(reply + Q2, turn="okay", size=size), [reply + Q2] * 2)
+
+    def test_the_check_for_whole_replies(self):
+        """The same check over a finished reply, for reading calls afterwards."""
+        def cut(reply, turn="okay", objective=Q2):
+            return phone.phone_streamed_tail_hard_veto(
+                reply, objective, candidate_text=turn, casual_remark=phone.PHONE_PAY_ASKED_ONLY)
+
+        for reply in self.STATED + self.ASKED_FOR:
+            self.assertEqual(cut(reply), "compensation_drift", reply)
+            self.assertIsNone(cut(reply, "my salary is six LPA"), reply)
+            self.assertIsNone(cut(reply, objective="What is your current CTC?"), reply)
+        self.assertIsNone(cut("I don't have how the salary is split."))
+        self.assertIsNone(cut("The hiring team can tell you about the salary."))
+        self.assertIsNone(cut("You need two years of experience."))  # no pay word: main lets it through
 
     def test_the_call_tells_the_agent(self):
         seen = []

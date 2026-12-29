@@ -3335,9 +3335,10 @@ PHONE_READER_ROLE_TEXT = (
     "count.\n\n"
 )
 #: Owner, 2026-12-29: she may tell the interview rounds that the job details
-#: list. The prompt of every call forbids to describe any, and stays so: with
-#: the rule loosened there she told rounds that stood only in the recruiter's
-#: private notes. So it is allowed here only, next to the text that lists them.
+#: list. Without recruiter guidance the prompt of the call allows it too. With
+#: guidance the prompt forbids to describe any: with the rule loosened there
+#: she told rounds that stood only in those private notes. Then it is allowed
+#: here only, next to the text that lists them.
 PHONE_READER_ROUNDS = (
     "For this answer, this goes before the rule never to describe what happens next: if they ask about the "
     "interview rounds or bring them up, tell the rounds only as the role text above lists them, with no dates and "

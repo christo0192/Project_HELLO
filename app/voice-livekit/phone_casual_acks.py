@@ -288,12 +288,24 @@ def phone_casual_question_sentences(
     return " ".join(keep)
 
 
+#: "What salary are you expecting,": asks them without "your". Not the asking
+#: word inside a statement ("I don't have how the salary is split, but the
+#: hiring team can tell you") and not "what I can tell you".
+_FORMING_ASK_OF_THEM_RE = re.compile(
+    r"(?:(?:^|[,;:—–])\s*(?:(?:and|so|but|also|now|okay|ok|well|then|just)\b[,\s]*)*"
+    r"(?:what(?:'s|\s+is)?|whats|which|how\s+(?:much|many|high|big|about))\b(?!\s+(?:i|we|they)\b)"
+    r"|\b(?:would|could|can|do|did|are|were|have|will|may\s+i|tell\s+me|(?:like|love|want|need)\s+to\s+know)\s+"
+    r"(?=.*\b(?:what|which|how\s+much)\b|you\b))[^?]*\byou\b",
+    re.IGNORECASE,
+)
+
+
 def phone_asking_sentences(text: Any, count_question_acts: Callable[[str], int]) -> str:
     """M061: only what she ASKS them. A statement may name pay: it is her answer.
 
     Of an unfinished sentence (a stream still forming) only one that asks for
-    something of theirs ("what's your ..."); "I don't have how the salary is
-    split," is a statement."""
+    something of theirs ("what's your ...", "what salary are you ..."); "I don't
+    have how the salary is split," is a statement."""
     if not isinstance(text, str):
         return ""
     pieces, last_closed = _split_sentences(text)
@@ -301,7 +313,8 @@ def phone_asking_sentences(text: Any, count_question_acts: Callable[[str], int])
         piece.strip() for index, piece in enumerate(pieces)
         if "?" in piece or count_question_acts(piece) >= 1 or (
             index == len(pieces) - 1 and not last_closed
-            and _FORMING_QUESTION_RE.search(piece) and re.search(r"\byour\b", piece, re.IGNORECASE))
+            and (_FORMING_ASK_OF_THEM_RE.search(piece) or (
+                _FORMING_QUESTION_RE.search(piece) and re.search(r"\byour\b", piece, re.IGNORECASE))))
     )
 
 

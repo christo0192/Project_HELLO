@@ -1157,6 +1157,24 @@ _NUMBER_UNITS = {
 }
 _NUMBER_TOKEN_RE = re.compile(r"\d+(?:\.\d+)?|[a-z]+")
 
+#: A figure in what she says. Not "one": "that's one for the hiring team".
+_FIGURE_RE = re.compile(
+    r"\d|\b(?:" + "|".join([word for word in _NUMBER_WORDS if word != "one"] + list(_TENS_WORDS))
+    + r"|hundred|thousand|lakhs?|lacs?|crores?)\b", re.IGNORECASE)
+#: One that is money by itself, so the pay word may stand a sentence before.
+_MONEY_FIGURE_RE = re.compile(
+    r"₹|\brs\b|\brupees?\b|\b(?:thousand|lakhs?|lacs?|crores?)\b|\d\s?(?:k|l)\b|\d{2},?\d{3}", re.IGNORECASE)
+
+
+def phone_states_pay(text: str, pay_word: re.Pattern[str]) -> bool:
+    """M061: she states pay (a pay word and a figure) or accepts it."""
+    return (
+        dict(_CLAIM_PATTERNS)["salary_acceptance"].search(text) is not None
+        or _MONEY_FIGURE_RE.search(text) is not None
+        or any(pay_word.search(piece) and _FIGURE_RE.search(piece)
+               for piece in re.split(r"(?<=[.!?…])\s+", text))
+    )
+
 
 def _number_tokens(text: str) -> list[str]:
     text = re.sub(r"(?<=\d),(?=\d)", "", text.casefold().replace("’", "'"))
