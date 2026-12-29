@@ -301,6 +301,23 @@ class TestTheRepliesTool(unittest.TestCase):
             lines = asyncio.run(replies.generate(jobs, url="u", key="k", limit=99, max_usd=0.05, callers=1))
         self.assertEqual(len(lines), 5)
 
+    def test_a_reply_that_never_ends_does_not_hold_the_run(self):
+        # The provider sends keep-alive lines while it is busy: no read ever times out.
+        jobs = [{"row": {"id": str(n)}, "set": "plain", "rounds": 1, "bodies": {"shipped": {}}} for n in range(3)]
+        asked = []
+
+        async def one(*_args):
+            asked.append(1)
+            if len(asked) == 1:
+                await asyncio.sleep(60)
+            return {"text": "x", "usd": 0.0}
+
+        with mock.patch.object(replies, "stream", one), mock.patch.object(replies, "REPLY_SEC", 0.05), \
+                mock.patch.dict(sys.modules, {"httpx": SimpleNamespace(AsyncClient=lambda **_kw: nullcontext())}):
+            lines = asyncio.run(replies.generate(jobs, url="u", key="k", limit=99, max_usd=1, callers=1))
+        self.assertEqual(sorted(x.get("error", "said") for x in lines), ["said", "said", "too_slow"])
+        self.assertGreater(sum(x["usd"] for x in lines), 0)  # it is paid for all the same
+
     def test_the_simulated_calls_hold_no_key(self):
         seen = []
         with tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ), \

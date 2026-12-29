@@ -63,6 +63,9 @@ SWITCHES = {"PHONE_BULBUL_V4": "off", "PHONE_RECONNECT_PROBES": "fresh", "PHONE_
             "PHONE_TURN_READER": "on"}
 #: USD per million tokens at the dear hours: input read from the cache, other input, output.
 PRICES = (0.006, 0.30, 1.20)
+#: One reply may take this long in all: a busy provider keeps the stream open
+#: with empty lines, so no read ever times out. It is counted as paid.
+REPLY_SEC, TOO_SLOW_USD = 25.0, 0.0008
 
 
 def choose(rows: list[dict], *, as_if: int, plain: int, seed: int = 65) -> list[dict]:
@@ -264,9 +267,14 @@ async def generate(jobs: list[dict], *, url: str, key: str, limit: int, max_usd:
                     if used >= limit or spent >= max_usd:
                         return
                     used += 1
-                    got = await stream(client, url, key, job["bodies"][arm])
+                    try:
+                        got = await asyncio.wait_for(stream(client, url, key, job["bodies"][arm]), REPLY_SEC)
+                    except TimeoutError:
+                        got = {"error": "too_slow", "usd": TOO_SLOW_USD}
                     spent += got.get("usd", 0.0)
                     lines.append({"id": job["row"]["id"], "set": job["set"], "arm": arm, "round": rnd, "cold": cold, **got})
+                    if len(lines) % 50 == 0:
+                        print("replies so far", len(lines), "errors", sum("error" in x for x in lines), flush=True)
                     cold = False
 
     await asyncio.gather(*(worker() for _ in range(callers)))

@@ -233,6 +233,11 @@ bundle fingerprint does not carry it. Set it on BOTH phone workers
   careful. Stop orders, wrong person, call-back, leaving and silence go first,
   as before.
 
+With `on`, a reply to a question of theirs has the role text (the agent's job
+description, at most 1,500 characters) right beside it, so what stands there is
+what she tells candidates. Private notes belong in the recruiter guidance,
+which is never repeated there; pay and joining dates come from the role facts.
+
 It needs `PHONE_M036_BUNDLE=on`, S28 (for `on`) and the gate judge's DeepSeek
 endpoint and key; otherwise it stays off. A reading may take 1.2 s of the
 reply's time (3 s on the last question). A later one settles the question
