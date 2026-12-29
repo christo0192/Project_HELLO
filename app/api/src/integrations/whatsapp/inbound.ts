@@ -23,8 +23,8 @@
 import { readCallTime } from './book-time.js';
 import { asksForCall, asksForCallNow, classifyInbound } from './classify.js';
 import { asksForCallShort, isSoftNo, isThumbsUp, readNatural } from './natural-read.js';
-import { noCallUntil, readTimeWish } from './natural-time.js';
-import { namesJob, readUndo } from './natural-undo.js';
+import { callOtherDay, noCallUntil, readTimeWish } from './natural-time.js';
+import { namesJob, readLeave, readUndo } from './natural-undo.js';
 import { parseButtonPayload, parseRolePayload } from './render.js';
 import { sha256Hex } from './sender.js';
 import type { InboundItem, InboundNatural, StatusItem } from './store.js';
@@ -126,8 +126,10 @@ function withNatural(item: InboundItem, m: Record<string, unknown>, nowIso: stri
     Object.assign(nat, readNatural(item.text ?? ''));
     // A cancel, a withdrawal, the job they name (0271). "Cancel the call at 5" is no wish for five o'clock.
     const undo = item.class === 'stop' ? null : readUndo(item.text ?? '', nowIso ?? item.at);
-    if (undo !== null) {
-      nat.undo = undo;
+    const leave = item.class === 'stop' ? null : readLeave(item.text ?? '');
+    if (leave !== null) nat.leave = leave;
+    if (undo !== null || leave !== null) {
+      if (undo !== null) nat.undo = undo;
       const taken: InboundItem = { ...item, nat };
       delete taken.book;
       return taken;
@@ -140,8 +142,12 @@ function withNatural(item: InboundItem, m: Record<string, unknown>, nowIso: stri
         let when = readTimeWish(item.text ?? '', nowIso);
         // "Don't call me for the next 3 days" has a STOP phrase in it. The database takes a time beside one only as "not
         // before <time>", and there a day's start (09:00) is not one: so from a quarter past nine
-        const until = item.class === 'stop_maybe' ? noCallUntil(item.text ?? '', nowIso) : null;
-        if (until !== null) when = { ...until, from: until.from.replace(/0900$/, '0915') };
+        // "Call mat karna aaj, kal subah karna" the same, and only up to the evening's end: from their time to 21:00
+        const until = item.class === 'stop_maybe' ? noCallUntil(item.text ?? '', nowIso) ?? callOtherDay(item.text ?? '', nowIso) : null;
+        if (until !== null) {
+          const from = until.k === 'at' ? until.slot : until.from;
+          when = { k: 'win', from: from.replace(/0900$/, '0915'), to: `${from.slice(0, 8)}2100` };
+        }
         if (when.k !== 'none') nat.when = when;
       }
       if (nat.when === undefined && item.class === 'other' && isSoftNo(item.text ?? '')) nat.soft = true;

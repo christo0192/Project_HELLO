@@ -31,6 +31,8 @@ import {
   type DeepseekRunner,
   type DeepseekRunnerDeps,
   type DeepseekTransport,
+  type DeepseekTransportRequest,
+  type DeepseekTransportResponse,
 } from '../../lib/deepseek.js';
 import { CircuitBreaker, DefaultTimerSet, ProviderError } from '../../lib/provider-resilience.js';
 import { mentionsCallNow } from './classify.js';
@@ -238,8 +240,11 @@ export interface ChatDeps {
 
 export const WHATSAPP_CHAT_TIMEOUT_MS = 8_000;
 const WHATSAPP_CHAT_TIMEOUT_MAX_MS = 15_000;
-/** No answer after this: ask once more with the time that is left. Measured: 578 good answers, the slowest 1.5 s; the calls that hang never answer. */
-export const WHATSAPP_CHAT_FIRST_TRY_MS = 2_500;
+/**
+ * How long the first and the second try of a model call may take; a third and last one has what is left of the 8 s. Why: of 578
+ * good answers the slowest took 1.5 s, almost one call in three can hang for good, and a second try can hang as well.
+ */
+export const WHATSAPP_CHAT_TRY_MS: readonly number[] = [2_000, 2_500];
 export const WHATSAPP_CHAT_MAX_TOKENS = 300;
 export const WHATSAPP_CHAT_BREAKER_FAILURE_THRESHOLD = 5;
 export const WHATSAPP_CHAT_BREAKER_COOLDOWN_MS = 60_000;
@@ -254,29 +259,49 @@ export function createWhatsappChatRunner(deps: Partial<DeepseekRunnerDeps> = {})
 }
 
 /**
- * One second try inside the same model call: after no answer within `firstTryMs`, a network fault or a 5xx. Never after any
- * other answer (a bad one or a 4xx included), nor once the runner's own time is up (`init.signal`), which covers both tries.
- * It sits below the runner, so the two tries are one call to the breaker, to the token log and to the chat turn.
+ * One request with its answer read to the end. An abort of `signal` ends it at once, whether or not fetch
+ * reacts to it. What the call left behind still brings is dropped.
  */
-export function withSecondTry(transport: DeepseekTransport, firstTryMs = WHATSAPP_CHAT_FIRST_TRY_MS): DeepseekTransport {
+function untilStopped(transport: DeepseekTransport, req: DeepseekTransportRequest, signal: AbortSignal): Promise<DeepseekTransportResponse> {
+  return new Promise((resolve, reject) => {
+    const stop = () => reject(new DOMException('This operation was aborted', 'AbortError'));
+    if (signal.aborted) return stop();
+    signal.addEventListener('abort', stop, { once: true });
+    const read = async (): Promise<DeepseekTransportResponse> => {
+      const res = await transport({ url: req.url, init: { ...req.init, signal } });
+      const body = await res.text();
+      return { ok: res.ok, status: res.status, text: async () => body };
+    };
+    void read().then(resolve, reject).finally(() => signal.removeEventListener('abort', stop));
+  });
+}
+
+/**
+ * Up to three tries inside the same model call: the next one after no answer within the try's time, a network fault or a 5xx
+ * (then at once). Never after any other answer (a bad one or a 4xx included), nor once the runner's own time is up
+ * (`init.signal`), which covers all tries. It sits below the runner, so they are one call to the breaker, to the token log
+ * and to the chat turn.
+ */
+export function withMoreTries(transport: DeepseekTransport, tryMs = WHATSAPP_CHAT_TRY_MS): DeepseekTransport {
   return async (req) => {
-    const whole = req.init.signal;
-    const first = new AbortController();
-    const stop = () => first.abort();
-    if (whole?.aborted) stop();
-    whole?.addEventListener('abort', stop, { once: true });
-    const timer = DefaultTimerSet.setTimeout(stop, firstTryMs);
-    try {
-      const res = await transport({ url: req.url, init: { ...req.init, signal: first.signal } });
-      const body = await res.text();      // read here: a hang in the middle of an answer is a hang too
-      if (!(res.status >= 500)) return { ok: res.ok, status: res.status, text: async () => body };
-    } catch (err) {
-      if (whole?.aborted) throw err;
-    } finally {
-      DefaultTimerSet.clearTimeout(timer);
-      whole?.removeEventListener('abort', stop);
+    const whole = req.init.signal ?? new AbortController().signal;
+    for (const ms of tryMs) {
+      const own = new AbortController();
+      const stop = () => own.abort();
+      if (whole.aborted) stop();
+      whole.addEventListener('abort', stop, { once: true });
+      const timer = DefaultTimerSet.setTimeout(stop, ms);
+      try {
+        const res = await untilStopped(transport, req, own.signal);
+        if (!(res.status >= 500)) return res;
+      } catch (err) {
+        if (whole.aborted) throw err;
+      } finally {
+        DefaultTimerSet.clearTimeout(timer);
+        whole.removeEventListener('abort', stop);
+      }
     }
-    return transport(req);
+    return untilStopped(transport, req, whole);
   };
 }
 
@@ -285,7 +310,7 @@ let sharedRunner: DeepseekRunner | null = null;
 /** The process-wide WhatsApp chat runner, created lazily so importing this module has no effect. */
 export function getWhatsappChatRunner(): DeepseekRunner {
   if (sharedRunner === null) {
-    sharedRunner = createWhatsappChatRunner({ transport: withSecondTry((req) => fetch(req.url, req.init)) });
+    sharedRunner = createWhatsappChatRunner({ transport: withMoreTries((req) => fetch(req.url, req.init)) });
   }
   return sharedRunner;
 }
@@ -432,7 +457,7 @@ export function teamLineForModel(text: string): string {
 /**
  * The prompt version recorded with a turn: `wa-chat-8`, `-tap3` when TAP_RULE was sent, `-bk1` when BOOK_RULE
  * or BOOKED_STATUS was sent (M063), `-k1` when knowledge was sent (M057: the `knowledge` key, the
- * `website_rule` key or KNOWLEDGE_PAY_NOTE in the user json), `-s2` when page sections were sent (M067), `-n4` when STAFF_FACTS_RULE and CHAT_RULE were sent
+ * `website_rule` key or KNOWLEDGE_PAY_NOTE in the user json), `-s2` when page sections were sent (M067), `-n5` when STAFF_FACTS_RULE and CHAT_RULE were sent
  * (M066, a turn of natural chat).
  */
 export function chatPromptVersionFor(tap: boolean, knowledge = false, book = false, pages = false, manners = false): string {

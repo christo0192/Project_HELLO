@@ -55,8 +55,8 @@ import { readCallTime } from './book-time.js';
 import { candidateAsked, mayPromiseCall, proposeChatReply, repeatsKnowledgeAnswer, repeatsPageAnswer, sentencesOf, type ApprovedAnswer, type ChatDeps, type ChatMessage, type ChatProposal, type ChatResult } from './chat.js';
 import { classifyInbound, mayAskForNoCalls, mentionsCallNow } from './classify.js';
 import { callCanBeOffered, naturalNoDetail, repeatedAnswer, saysNaturalNoDetail, unansweredOf } from './natural-manners.js';
-import { readTimeWish } from './natural-time.js';
-import { mayTakeBack, nothingAboutTimes, refusedTimes } from './natural-undo.js';
+import { callOtherDay, readTimeWish } from './natural-time.js';
+import { mayTakeBack, nothingAboutTimes, refusedTimes, wantsCall } from './natural-undo.js';
 import { asksOtherTime, callTimeAnswer, callTimeAsked, takenBack, wordsBeside, type CallTimeAsked } from './natural-when.js';
 import { modelTemplateText, renderReply } from './render.js';
 import {
@@ -402,6 +402,13 @@ export async function runChatTick(deps: {
       result.outcomes[key] = (result.outcomes[key] ?? 0) + 1;
       continue;
     }
+    // 0272: "I didn't get that" is all they get, and it may have been a withdrawal of one of two applications: the database
+    // lets the calls wait when our last question was "which one is this about?". The text stays. A failure here stops nothing.
+    if (item.natural === true && proposal.kind === 'fallback' && !theirs.some(wantsCall)) {
+      const kept = await deps.store.naturalRoleHold?.(item.thread_id, item.claimed_at, clock().toISOString());
+      if (kept?.held === true) deps.log?.('whatsapp_chat_role_held', {});
+      else if (kept !== undefined && kept.status !== 'ok') deps.log?.('whatsapp_chat_role_hold_failed', { code: String(kept.status) });
+    }
     if (item.natural === true && asksAgain(proposal, item, history)) {
       // N70: her own words (which may have said it) do not go here, so the question itself decides.
       const asked = unansweredOf(history).some(isAiQuestion);
@@ -652,8 +659,8 @@ function everydayTime(history: readonly ChatMessage[], now: string): NonNullable
   let unread: NonNullable<InboundNatural['when']> | null = null;
   for (let i = history.length - 1; i >= 0 && history[i]!.from === 'candidate'; i -= 1) {
     const text = history[i]!.text;
-    const w = readTimeWish(text, now);
-    if (w.k === 'none' || ('bare' in w && w.bare === true) || classifyInbound(text) === 'stop_maybe') continue;
+    const w = classifyInbound(text) === 'stop_maybe' ? callOtherDay(text, now) : readTimeWish(text, now);
+    if (w === null || w.k === 'none' || ('bare' in w && w.bare === true)) continue;
     if (w.k !== 'ask') return w;
     unread ??= w;
   }

@@ -754,6 +754,27 @@ export function readTimeWish(text: unknown, nowIso: string): TimeWish {
   }
 }
 
+const NO_CALL_TODAY = new RegExp(`^${LEAD_IN}(?:mujhe )?(?:call|phone) (?:mat|nahi) (?:kar|karo|karna|karein|kijiye) aaj(?= |$)`);
+const TWO_DAYS = /(?<![\p{L}\p{M}\p{N}])(?:and|aur|or|ya|nor|both|dono|और|या|दोनों)(?![\p{L}\p{M}\p{N}])|[&+/]/u;
+/**
+ * "Call mat karna aaj, kal subah karna", "don't call today, call tomorrow morning": no call today and one on another day. It has
+ * a STOP phrase in it and is none. Null when they ask for no such call, or refuse more than today.
+ */
+export function callOtherDay(text: string, nowIso: string): Extract<TimeWish, { k: 'win' | 'at' }> | null {
+  const ms = Date.parse(nowIso);
+  const line = !Number.isFinite(ms) || /[?？]/.test(text) ? undefined : wordsOf(text, nowOf(ms).min)?.join(' ');
+  const head = line === undefined ? null : NO_CALL_TODAY.exec(line) ?? NOT_TODAY.exec(line);
+  // "today and tomorrow", "aaj aur kal": both days are refused
+  if (head === null || TWO_DAYS.test(text.normalize('NFC').toLowerCase())) return null;
+  const rest = line!.slice(head[0].length);
+  // a call is asked for in so many words ("kal karna", "call tomorrow"), and not one they make themselves
+  if (!/\b(?:call|phone|karo|karna|karein|kijiye|kar (?:do|lo|lena|dena|dijiye|lijiye))\b/.test(rest) || NO_REASON.test(rest)
+    || /\b(?:na|stop|band|kabhi|main|khud|i|we|will|my|mera|meri|karunga|karungi|karenge)\b/.test(rest)) return null;
+  const wish = readTimeWish(rest.trim(), nowIso);
+  if (wish.k !== 'win' && wish.k !== 'at') return null;
+  return (wish.k === 'win' ? wish.from : wish.slot) >= slotAt(instant(nowOf(ms).day + 1, OPEN)) ? wish : null;
+}
+
 /** A refusal of calls that ends: "don't call me for the next 3 days". Null: none, or more days ahead than a call can be offered. */
 export function noCallUntil(text: string, nowIso: string): Extract<TimeWish, { k: 'win' }> | null {
   const ms = Date.parse(nowIso);

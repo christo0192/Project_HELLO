@@ -2,6 +2,7 @@
  * Conversations over the real path (webhook, database, chat, sender), natural chat on: "cancel the call", withdrawals, two
  * applications on one number, and an answer before the time buttons (0271). Invented people and sentences.
  */
+import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as T from './support/whatsapp-indep-says.js';
 import { PGLITE_DIR, World, type Person, type Scene, type Shown } from './support/whatsapp-indep-world.js';
@@ -266,6 +267,261 @@ describe.skipIf(!PGLITE_DIR)('what a candidate takes back, natural chat on', () 
       expect(await s.flagged(b)).toBe(true);
       expect(await s.ringsBefore(b, NEXT_END)).toBeNull();
       expect(await s.ringsBefore(a, NEXT_END)).toBeNull();
+    }));
+    it('"remove me from <job>", the other one still wanted: that one closes at once', scene(TUE, async (s) => {
+      const a = await s.asked({ title: 'Admissions Counsellor' });
+      const b = await s.asked({ title: 'Content Operations Analyst', same: a });
+      s.advance(600);
+      expect(words(await say(s, a, 'hi, pls remove me from admissions counsellor. the content operations one i still want'))).toEqual([T.NOT_INTERESTED]);
+      expect([(await s.thread(a)).answer ?? null, (await s.thread(b)).closed_reason ?? null]).toEqual(['no', null]);
+      expect(await s.ringsBefore(b, NEXT_END)).not.toBeNull();
+    }));
+    it.each([
+      ['content operations wala mat rakho mera, admissions counsellor chalega'], ['मुझे कंटेंट वाली नौकरी नहीं करनी, काउंसलर वाली ठीक है']])(
+      'F-6: "%s": the content job goes, the model is not needed', (text) => scene(TUE, async (s) => {
+        await w.db.query(`update screening_v2.whatsapp_control set natural_times_on = true where control_key = 'default'`);
+        const a = await s.asked({ title: 'Admissions Counsellor' });
+        const b = await s.asked({ title: 'Content Operations Analyst', same: a });
+        s.advance(600);
+        s.modelFails(20);
+        const ask = (await say(s, a, text, 30)).find((x) => ROLE.test(x.text));
+        if (ask !== undefined) {
+          await s.taps(a, ask, pick(ask, 'Content'));
+          await s.wait(30);
+        }
+        s.modelFails(0);
+        expect(await s.ringsBefore(b, NEXT_END)).toBeNull();
+        expect((await s.thread(a)).closed_reason ?? null).toBeNull();
+        const t = await s.thread(b);
+        expect(t.closed_reason === 'whatsapp_not_interested' || t.pending_confirm === 'no').toBe(true);
+      })());
+    const NOT_READ = 'that content thing is really nothing I see myself in';
+    const dead = async (s: Scene, text: string): Promise<{ a: Person; b: Person; out: Shown[] }> => {
+      await w.db.query(`update screening_v2.whatsapp_control set natural_times_on = true where control_key = 'default'`);
+      const a = await s.asked({ title: 'Admissions Counsellor' });
+      const b = await s.asked({ title: 'Content Operations Analyst', same: a });
+      s.advance(600);
+      s.modelFails(20);
+      let ask = (await say(s, a, text, 30)).find((x) => ROLE.test(x.text));
+      if (ask === undefined) ask = (await say(s, a, 'one of the jobs', 30)).find((x) => ROLE.test(x.text));
+      expect(ask).toBeDefined();
+      await s.taps(a, ask!, pick(ask!, 'Content'));
+      const out = await s.wait(30);
+      s.modelFails(0);
+      return { a, b, out };
+    };
+    it('F-6: words nobody understands, the choice, and a dead model: the same text, no call before the next calling day, the team sees it', scene(TUE, async (s) => {
+      const { a, b, out } = await dead(s, NOT_READ);
+      expect(out).toHaveLength(1);
+      expect(last(out).text).toMatch(/didn.t get that/i);
+      expect([await s.ringsBefore(a, NEXT_END), await s.ringsBefore(b, NEXT_END)]).toEqual([null, null]);
+      expect(await s.flagged(b)).toBe(true);
+      expect([(await s.thread(a)).closed_reason ?? null, (await s.thread(b)).closed_reason ?? null]).toEqual([null, null]);
+    }));
+    it('F-6: afterwards a message we understand goes its usual way', scene(TUE, async (s) => {
+      const { a, b } = await dead(s, NOT_READ);
+      await say(s, a, 'please call me now', 30);
+      expect(await s.ringsBefore(b, NEXT_END), 'the job they chose').not.toBeNull();
+      expect(await s.ringsBefore(a, NEXT_END)).toBeNull();
+    }));
+    it.each(['call me now for that content thing', 'I am free for that content thing, call me'])('F-6: a call asked for beside it ("%s"): nothing waits', (text) => scene(TUE, async (s) => {
+      const { a, b } = await dead(s, text);
+      expect([await s.ringsBefore(a, NEXT_END), await s.ringsBefore(b, NEXT_END)].some((x) => x !== null)).toBe(true);
+    })());
+    it('F-6: one application and a dead model: as before, the call comes', scene(TUE, async (s) => {
+      const p = await s.asked({});
+      s.modelFails(20);
+      await say(s, p, NOT_READ, 30);
+      s.modelFails(0);
+      expect(await s.ringsBefore(p, DAY_END)).not.toBeNull();
+    }));
+    it.each(['got placed elsewhere, neither of your 2 roles for me now', 'मैं अब किसी भी नौकरी के लिए नहीं आ रहा, दोनों आवेदन बंद कर दीजिए', 'dono application band kar do'])(
+      'F-7: "%s": both close at once', (text) => scene(TUE, async (s) => {
+        const { a, b } = await two(s);
+        expect(words(await say(s, a, text)).every((x) => x === T.NOT_INTERESTED)).toBe(true);
+        expect([(await s.thread(a)).answer, (await s.thread(b)).answer]).toEqual(['no', 'no']);
+        expect([await s.ringsBefore(a, '2026-11-06 21:00'), await s.ringsBefore(b, '2026-11-06 21:00')]).toEqual([null, null]);
+        expect(await s.suppressed(a)).toBe(false);
+      })());
+    it.each(['call mat karna aaj, kal subah karna', 'कॉल मत करना आज, कल सुबह करना'])('"%s": no call today, times of tomorrow, no question about all calls', (text) => scene(TUE, async (s) => {
+      await w.db.query(`update screening_v2.whatsapp_control set natural_times_on = true where control_key = 'default'`);
+      const p = await s.asked({});
+      const out = await say(s, p, text);
+      expect(out).toHaveLength(1);
+      expect((await s.thread(p)).pending_confirm ?? null).toBeNull();
+      expect(await s.ringsBefore(p, DAY_END)).toBeNull();
+      expect(await s.ringsBefore(p, NEXT_END)).not.toBeNull();
+    })());
+    it.each([{ env: true, db: true, times: false }, { env: true, db: false, times: true }])('with a switch off ("%o") "call mat karna aaj, kal subah karna" is the question about all calls, as before', ({ env, db, times }) => scene(TUE, async (s) => {
+      await w.db.query(`update screening_v2.whatsapp_control set natural_times_on = $1 where control_key = 'default'`, [times]);
+      const p = await s.asked({});
+      await say(s, p, 'call mat karna aaj, kal subah karna');
+      expect((await s.thread(p)).pending_confirm).toBe('stop');
+      expect(await s.ringsBefore(p, DAY_END)).toBeNull();
+    }, { env, db })());
+    it.each(["don't call me today and tomorrow ok"])('"%s": the question about all calls', (text) => scene(TUE, async (s) => {
+      await w.db.query(`update screening_v2.whatsapp_control set natural_times_on = true where control_key = 'default'`);
+      const p = await s.asked({});
+      await say(s, p, text);
+      expect((await s.thread(p)).pending_confirm).toBe('stop');
+      expect((await s.thread(p)).closed_reason ?? null).toBeNull();
+    })());
+    describe('"withdraw my application, never call me again" (0272)', () => {
+      const STOP_ASK = /^Do you want us to stop all calls and messages to this number/;
+      const WEEK = '2026-11-10 21:00';
+      const FILE = (name: string) => readFileSync(new URL(`../../../supabase/migrations/${name}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+      const times = () => w.db.query(`update screening_v2.whatsapp_control set natural_times_on = true where control_key = 'default'`);
+      const pending = async (s: Scene, ...ps: Person[]) => { const r = []; for (const p of ps) r.push((await s.thread(p)).pending_confirm ?? null); return r; };
+      const closed = async (s: Scene, ...ps: Person[]) => { const r = []; for (const p of ps) r.push((await s.thread(p)).closed_reason ?? null); return r; };
+      const quiet = async (s: Scene, ...ps: Person[]) => { for (const p of ps) expect(await s.ringsBefore(p, WEEK)).toBeNull(); };
+      const twoDays = async (s: Scene) => { for (let h = 0; h < 50; h += 5) { s.advance(5 * 3600); await s.wait(); } };
+      it.each([
+        ['withdraw my application, never call me again', 'tap'], ['Please withdraw my application and never call me again', 'typed'],
+        ['mera application band karo, dobara call mat karna', 'tap'], ['मेरी एप्लीकेशन हटा दो, मुझे कभी कॉल मत करना', 'typed'],
+        ["I don't want any job, stop calling me", 'tap'], ['mujhe koi job nahi chahiye, phone mat karna', 'typed'],
+      ] as const)('one application, "%s": closed at once, one message, the team sees it; then "stop" (%s)', (text, how) => scene(TUE, async (s) => {
+        await times();
+        const p = await s.asked({});
+        const out = await say(s, p, text);
+        expect(out).toHaveLength(1);
+        expect(last(out).text).toMatch(STOP_ASK);
+        expect((await s.thread(p)).answer).toBe('no');
+        expect(await closed(s, p)).toEqual(['whatsapp_not_interested']);
+        expect(await pending(s, p)).toEqual(['stop']);
+        expect(await s.flagged(p)).toBe(true);
+        expect(await s.suppressed(p)).toBe(false);
+        s.advance(5);
+        if (how === 'tap') await s.taps(p, last(out), 'Stop all calls');
+        else await s.says(p, 'stop');
+        await s.wait();
+        expect(await s.suppressed(p)).toBe(true);
+        await quiet(s, p);
+      })());
+      it.each(['withdraw both, never call me again', 'dono application band kar do, call mat karna'])('two applications, "%s": both closed, one message; yes is do not call', (text) => scene(TUE, async (s) => {
+        await times();
+        const { a, b } = await two(s);
+        const out = await say(s, a, text);
+        expect(words(out)).toHaveLength(1);
+        expect(last(out).text).toMatch(STOP_ASK);
+        expect([(await s.thread(a)).answer, (await s.thread(b)).answer]).toEqual(['no', 'no']);
+        expect([await s.flagged(a), await s.flagged(b)]).toEqual([true, true]);
+        await say(s, a, 'yes');
+        expect([await s.suppressed(a), await s.suppressed(b)]).toEqual([true, true]);
+        await quiet(s, a, b);
+      })());
+      it('the named one closes, the other waits; no answer: neither ever rings', scene(TUE, async (s) => {
+        const { a, b } = await two(s);
+        const out = await say(s, a, 'withdraw my application for the Sales Advisor role, never call me again');
+        expect(out).toHaveLength(1);
+        expect(last(out).text).toMatch(STOP_ASK);
+        expect((await s.thread(a)).answer).toBe('no');
+        expect(await closed(s, b)).toEqual([null]);
+        expect(await pending(s, b)).toEqual(['stop']);
+        expect(await s.ringsBefore(b, NEXT_END)).toBeNull();
+        await twoDays(s);
+        await quiet(s, a, b);
+        expect([await s.suppressed(a), await s.suppressed(b)]).toEqual([false, false]);
+      }));
+      it('two applications and not clear which: nothing closed, neither rings, both flagged; no answer: neither ever rings', scene(TUE, async (s) => {
+        const { a, b } = await two(s);
+        const out = await say(s, a, 'withdraw my application, never call me again');
+        expect(out).toHaveLength(1);
+        expect(last(out).text).toMatch(STOP_ASK);
+        expect(await closed(s, a, b)).toEqual([null, null]);
+        expect(await pending(s, a, b)).toEqual(['stop', 'stop']);
+        expect([await s.flagged(a), await s.flagged(b)]).toEqual([true, true]);
+        await twoDays(s);
+        await quiet(s, a, b);
+      }));
+      it.each(['tap', 'no'] as const)('closed, then "not all calls" (%s): it stays closed and rings nobody, the team sees it', (how) => scene(TUE, async (s) => {
+        const p = await s.asked({});
+        const out = await say(s, p, 'withdraw my application, never call me again');
+        await w.db.query('update screening_v2.whatsapp_threads set needs_team = false');
+        s.advance(5);
+        if (how === 'tap') await s.taps(p, last(out), 'Call me later');
+        else await s.says(p, 'no');
+        expect(words(await s.wait())).toEqual([T.NOT_INTERESTED]);
+        expect(await closed(s, p)).toEqual(['whatsapp_not_interested']);
+        expect(await pending(s, p)).toEqual([null]);
+        expect(await s.flagged(p)).toBe(true);
+        expect(await s.suppressed(p)).toBe(false);
+        await quiet(s, p);
+      })());
+      it('without that message both ring (the control of the scenes here)', scene(TUE, async (s) => {
+        const { a, b } = await two(s);
+        expect(await s.ringsBefore(a, WEEK)).not.toBeNull();
+        expect(await s.ringsBefore(b, WEEK)).not.toBeNull();
+      }));
+      it('one of two closed, then "Call me later": the closed one stays closed, the other may ring from the next day', scene(TUE, async (s) => {
+        const { a, b } = await two(s);
+        const out = await say(s, a, 'withdraw my application for the Sales Advisor role, never call me again');
+        s.advance(5);
+        await s.taps(a, last(out), 'Call me later');
+        await s.wait();
+        expect(await pending(s, a, b)).toEqual([null, null]);
+        await quiet(s, a);
+        expect(await s.ringsBefore(b, WEEK)).toBe('2026-11-05 09:10');   // they wrote on the 4th
+        expect([await s.flagged(a), await s.flagged(b)]).toEqual([true, true]);
+      }));
+      it('not clear which, then "Call me later": nothing today, no question left open', scene(TUE, async (s) => {
+        const { a, b } = await two(s);
+        const out = await say(s, a, 'withdraw my application, never call me again');
+        s.advance(5);
+        await s.taps(a, last(out), 'Call me later');
+        await s.wait();
+        expect(await pending(s, a, b)).toEqual([null, null]);
+        expect([await s.ringsBefore(a, NEXT_END), await s.ringsBefore(b, NEXT_END)]).toEqual([null, null]);
+        expect([await s.flagged(a), await s.flagged(b)]).toEqual([true, true]);
+      }));
+      it('a booked call goes at once', scene(TUE, async (s) => {
+        const p = await s.asked({});
+        await book(s, p, 'today 5 pm');
+        expect(words(await say(s, p, 'withdraw my application, never call me again'))).toHaveLength(1);
+        expect(await s.booking(p)).toBeNull();
+        expect((await s.cycle(p)).terminal_at).not.toBeNull();
+        await quiet(s, p);
+      }));
+      it('a call the team booked for Friday goes too, on both applications', scene(TUE, async (s) => {
+        const { a, b } = await two(s);
+        for (const p of [a, b]) {
+          const r = await s.one(`select screening_v2.schedule_phone_appointment($1, $2, $3, 'hr_manual', null, null, $4) as r`, [p.eng, '2026-11-06T06:30:00Z', '2026-11-06T07:00:00Z', s.now.toISOString()]);
+          expect(r.r).toMatchObject({ status: 'ok' });
+          expect(await s.booking(p)).toBe('2026-11-06 12:00');
+        }
+        expect(words(await say(s, a, 'withdraw my application, never call me again'))).toHaveLength(1);
+        expect([await s.booking(a), await s.booking(b)]).toEqual([null, null]);
+        await twoDays(s);
+        await quiet(s, a, b);
+      }));
+      it('natural chat off: the STOP question and the hold as before, nothing closed', scene(TUE, async (s) => {
+        const p = await s.asked({});
+        expect(last(await say(s, p, 'withdraw my application, never call me again')).text).toMatch(STOP_ASK);
+        expect(await closed(s, p)).toEqual([null]);
+        expect(await pending(s, p)).toEqual(['stop']);
+        expect(await s.ringsBefore(p, DAY_END)).toBeNull();
+      }, { env: false, db: false }));
+      it('the database without 0272 and a newer API: the STOP question and the hold, nothing closed', scene(TUE, async (s) => {
+        const old = FILE('0271_whatsapp_jobs_cancel.sql');
+        const from = old.indexOf('create or replace function screening_v2.whatsapp_natural_pick(');
+        await w.db.exec(old.slice(from, old.indexOf('\n$$;', from) + 4));
+        const p = await s.asked({});
+        expect(last(await say(s, p, 'withdraw my application, never call me again')).text).toMatch(STOP_ASK);
+        expect(await closed(s, p)).toEqual([null]);
+        expect(await s.ringsBefore(p, DAY_END)).toBeNull();
+      }));
+      it('applied twice: the same', scene(TUE, async (s) => {
+        await w.db.exec(FILE('0272_whatsapp_role_hold.sql'));
+        const p = await s.asked({});
+        expect(words(await say(s, p, 'withdraw my application, never call me again'))).toHaveLength(1);
+        expect((await s.thread(p)).answer).toBe('no');
+      }));
+    });
+    it('"call mat karna aaj, na kal" is still the question about all calls', scene(TUE, async (s) => {
+      await w.db.query(`update screening_v2.whatsapp_control set natural_times_on = true where control_key = 'default'`);
+      const p = await s.asked({});
+      await say(s, p, 'call mat karna aaj, na kal');
+      expect((await s.thread(p)).pending_confirm).toBe('stop');
+      expect(await s.ringsBefore(p, DAY_END)).toBeNull();
     }));
     it('F5: no interview with a machine, in Hinglish: the question, no call', scene(TUE, async (s) => {
       const p = await s.asked({});

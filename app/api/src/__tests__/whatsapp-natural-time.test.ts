@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { readCallTime, slotInstant } from '../integrations/whatsapp/book-time.js';
 import { classifyInbound } from '../integrations/whatsapp/classify.js';
-import { readTimeWish } from '../integrations/whatsapp/natural-time.js';
+import { callOtherDay, readTimeWish } from '../integrations/whatsapp/natural-time.js';
 import { DAYS_OFF, NOT_DAYS_OFF } from './fixtures/whatsapp-days-off.js';
 import { NEW_FORTY } from './fixtures/whatsapp-times-new40.js';
 import * as n90 from './fixtures/whatsapp-times-n90.js';
@@ -215,6 +215,20 @@ describe('N17: never', () => {
     }
     expect(classifyInbound("don't call before 5:30")).toBe('stop_maybe');
     expect(readTimeWish("don't call before 5:30", at)).toMatchObject({ k: 'win', from: '202612261730' });
+  });
+
+  it('no call today and one on another day is that wish and no STOP; every other refusal stays one', () => {
+    const now = '2026-11-03T08:30:00Z';
+    expect(callOtherDay('call mat karna aaj, kal subah karna', now)).toEqual({ k: 'win', from: '202611040900', to: '202611041200' });
+    expect(callOtherDay('कॉल मत करना आज, कल सुबह करना', now)).toEqual({ k: 'win', from: '202611040900', to: '202611041200' });
+    expect(callOtherDay('phone mat karo aaj, kal shaam ko karna', now)).toEqual({ k: 'win', from: '202611041700', to: '202611042000' });
+    expect(callOtherDay('call mat karna aaj, kal 11 baje karna', now)).toEqual({ k: 'at', slot: '202611041100' });
+    expect(callOtherDay('please do not call today, call tomorrow morning', now)).toEqual({ k: 'win', from: '202611040900', to: '202611041200' });
+    for (const t of ['call mat karna', 'call mat karna aaj', 'call mat karna aaj, na kal', 'call mat karna aaj, kal bhi nahi', 'call mat karna aaj ya kal', 'call mat karna aaj kal',
+      'call mat karna aaj aur kabhi nahi', 'call mat karna aaj se', 'call mat karna aaj ke baad', 'call mat karna aaj, band karo ye sab', 'call mat karna aaj, kal bhi mat karna',
+      'call mat karna aaj, interested nahi hoon', "don't call me tomorrow or ever", 'stop calling me today', 'call mat karna aaj, kal karoge kya?',
+      "don't call me today and tomorrow ok", 'call mat karna aaj aur kal, theek hai', 'mujhe call mat karna aaj kal ok', 'call mat karna aaj & kal', 'कॉल मत करना आज और कल करना',
+      "don't call today, tomorrow morning is fine", 'call mat karna aaj, kal main khud call karunga']) expect(callOtherDay(t, now), t).toBeNull();
   });
 
   it('never throws', () => {

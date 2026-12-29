@@ -499,10 +499,12 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
     // it re-declares (m069-drop-rule-migration.test.ts). 0270 (a message after a missed booked call
     // or a cut-off) appends six (whatsapp-call-followups-migration.test.ts).
     // 0271 (two applications, withdrawals, "cancel the call") appends eleven
-    // (whatsapp-jobs-cancel-migration.test.ts).
+    // (whatsapp-jobs-cancel-migration.test.ts); 0272 (calls wait when nobody understood,
+    // a withdrawal beside "never call me") three
+    // (whatsapp-role-hold-migration.test.ts).
     expect(checks).toHaveLength(
       3 + 6 + 1 + 5 + 6 + 2 + 1 + 2 + 4 + 7 + 5 + 1 + 2 + 1 + 5 + 4 + 9 + 9 + 2 + 3 + 1 + 4 + 5
-        + 8 + 1 + 1 + 1 + 2 + 1 + 1 + 31 + 13 + 2 + 6 + 6 + 16 + 4 + 3 + 8 + 29 + 6 + 11);
+        + 8 + 1 + 1 + 1 + 2 + 1 + 1 + 31 + 13 + 2 + 6 + 6 + 16 + 4 + 3 + 8 + 29 + 6 + 11 + 3);
     expect(checks.slice(0, 3).map((c) => c.trim())).toEqual([
       '"screening_v2.request_phone_rescreen(uuid,text,text,text,uuid,timestamptz)' +
         '|ensure_ashby_phone_engagement"',
@@ -733,6 +735,8 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
       'whatsapp_natural_undo_pick', 'whatsapp_natural_undo_ask', 'whatsapp_natural_undo_chat',
       'whatsapp_natural_pick', 'whatsapp_natural_when_time',
       'whatsapp_natural_wish', 'whatsapp_natural_route', 'whatsapp_natural_claim',
+      // 0272: whatsapp-role-hold-migration.test.ts
+      'whatsapp_natural_role_hold', 'whatsapp_natural_leave', 'whatsapp_natural_pick',
     ]);
     expect(DRIFT_SCRIPT).toContain('drift check could not query');
     expect(DRIFT_SCRIPT).toContain('drift check got no readable position');
