@@ -495,11 +495,11 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
     // go out) three (whatsapp-offer-held-migration.test.ts); then 0268 (a call the candidate asks
     // for on WhatsApp) eight (whatsapp-asked-call.test.ts), and nothing else follows. 0265 and
     // 0266 (a caller's own time) have one line each among those of 0257 (m065-own-time.test.ts).
-    // 0269 (no call straight back after a hang-up) appends 27: its helpers and the bodies
+    // 0269 (no call straight back after a hang-up) appends 28: its helpers and the bodies
     // it re-declares (m069-drop-rule-migration.test.ts).
     expect(checks).toHaveLength(
       3 + 6 + 1 + 5 + 6 + 2 + 1 + 2 + 4 + 7 + 5 + 1 + 2 + 1 + 5 + 4 + 9 + 9 + 2 + 3 + 1 + 4 + 5
-        + 8 + 1 + 1 + 1 + 2 + 1 + 1 + 31 + 13 + 2 + 6 + 6 + 16 + 4 + 3 + 8 + 27);
+        + 8 + 1 + 1 + 1 + 2 + 1 + 1 + 31 + 13 + 2 + 6 + 6 + 16 + 4 + 3 + 8 + 28);
     expect(checks.slice(0, 3).map((c) => c.trim())).toEqual([
       '"screening_v2.request_phone_rescreen(uuid,text,text,text,uuid,timestamptz)' +
         '|ensure_ashby_phone_engagement"',
@@ -709,6 +709,7 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
       'confirm_candidate_voice_callback',
       'schedule_phone_appointment',
       'phone_callback_press',
+      'stamp_phone_attempt_dial',
       'whatsapp_tap_press',
       'whatsapp_book_check',
       'whatsapp_natural_ack_code',

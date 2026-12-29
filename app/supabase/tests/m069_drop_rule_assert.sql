@@ -62,6 +62,19 @@ create function _m069.chat(p_e uuid) returns uuid language sql as $$
                                              last_outbound_at, last_activity_at, created_at, updated_at)
   select g.application_link_id, g.candidate_id, 'warm', screening_v2.sha256_hex(c.phone_e164), _m069.at(-1), _m069.at(-1), _m069.at(-1), _m069.at(-1)
     from screening_v2.phone_engagements g join screening_v2.candidates c on c.id = g.candidate_id where g.id = p_e returning id; $$;
+-- A round they opened by writing to us, with a thread and our reply that we are calling.
+create function _m069.their_round(p_tag text, p_n integer) returns uuid language plpgsql as $$
+declare e uuid := _m069.fx(p_tag, 'eligible', p_n); t uuid := _m069.chat(e);
+begin
+  insert into screening_v2.phone_rescreen_requests (application_link_id, candidate_id, predecessor_engagement_id, new_engagement_id, source, reason, request_id)
+  select g.application_link_id, g.candidate_id, _m069.fx(p_tag || 'before', 'eligible', p_n + 5000), g.id, 'automation', 'candidate_requested', 'wa-ask:' || g.id || ':2'
+    from screening_v2.phone_engagements g where g.id = e;
+  insert into screening_v2.whatsapp_messages (thread_id, recipient_sha256, purpose, reply_code, status, ist_date, created_at, status_at)
+  select t, h.recipient_sha256, 'reply', 'tap_calling', 'sent', screening_v2.phone_ist_date(_m069.at(0)), greatest(g.created_at, _m069.at(-1)), _m069.at(-1)
+    from screening_v2.phone_engagements g, screening_v2.whatsapp_threads h where g.id = e and h.id = t;
+  return e;
+end;
+$$;
 -- A whole call: out at p_t, agreed after 30 s, p_pos questions behind them, hung up after five minutes.
 create function _m069.talk(p_e uuid, p_kind text, p_t timestamptz, p_pos integer, p_q integer default 9,
                            p_event text default 'sip.participant_left') returns uuid language plpgsql as $$
@@ -628,20 +641,45 @@ begin
       case when x.what = 'one half way' then true else _m069.due(e, w + interval '1 minute') = (x.press = 'stamped') end, _m069.st(e));
   end loop;
 
-  -- a round the chat opened: every call of it is stamped as asked for, and still the third one is the last
-  n := n + 1; e := _m069.fx('d' || n, 'eligible', n); t := _m069.chat(e);
-  insert into screening_v2.phone_rescreen_requests (application_link_id, candidate_id, predecessor_engagement_id, new_engagement_id, source, reason, request_id)
-  select g.application_link_id, g.candidate_id, _m069.fx('d' || n || 'before', 'eligible', n + 5000), g.id, 'automation', 'candidate_requested', 'wa-ask:' || g.id || ':2'
-    from screening_v2.phone_engagements g where g.id = e;
-  insert into screening_v2.whatsapp_messages (thread_id, recipient_sha256, purpose, reply_code, status, ist_date, created_at, status_at)
-  select t, (select h.recipient_sha256 from screening_v2.whatsapp_threads h where h.id = t), 'reply', 'tap_calling', 'sent', screening_v2.phone_ist_date(_m069.at(0)), greatest(g.created_at, _m069.at(-1)), _m069.at(-1) from screening_v2.phone_engagements g where g.id = e;
-  for i in 0..2 loop
-    perform _m069.chk('D their round: call ' || i + 1 || ' goes out', _m069.due(e, _m069.at(i)), _m069.st(e));
-    a := _m069.talk(e, 'initial', _m069.at(i), 3);
-    perform _m069.is('D their round: stamped', (_m069.att(a)).requested_by, 'wa_tap');
+  -- A round the chat opened. The call they asked for is not one of our three, those after a hang-up are; asking again in
+  -- between adds a call and takes none away. One row is one call: its day, who asked, our calls so far.
+  foreach v in array array['asked once', 'asks again', 'half way'] loop
+    n := n + 1; e := _m069.their_round('d' || n, n); t := (select h.id from screening_v2.whatsapp_threads h
+      join screening_v2.phone_engagements g on g.application_link_id = h.application_link_id where g.id = e);
+    q := 0;
+    for x in select * from (values
+        ('asked once', 0, 0,     'initial',   'wa_tap', 0), ('asked once', 1, 0,    'initial', '-',      1),
+        ('asked once', 2, 0,     'initial',   '-',      2), ('asked once', 3, 0,    'initial', '-',      3),
+        ('asks again', 0, 0,     'initial',   'wa_tap', 0), ('asks again', 0, 7200, 'initial', 'wa_tap', 0),
+        ('asks again', 1, 0,     'initial',   '-',      1), ('asks again', 1, 7200, 'initial', 'wa_tap', 1),
+        ('asks again', 2, 0,     'initial',   '-',      2), ('asks again', 3, 0,    'initial', '-',      3),
+        ('half way',   0, 0,     'initial',   'wa_tap', 0), ('half way',   0, 600,  'reconnect', '-',    1),
+        ('half way',   1, 0,     'initial',   '-',      2), ('half way',   2, 0,    'initial', '-',      3)
+      ) c(story, day, secs, kind, asked, ours) where c.story = v loop
+      w := _m069.at(x.day, x.secs); q := q + 1;
+      if x.secs = 7200 then
+        perform _m069.chk('D ' || v || ': no call by itself on that day', not _m069.due(e, w), _m069.st(e));
+        perform _m069.is('D ' || v || ': their word is taken', screening_v2.whatsapp_tap_press(t, w), 'stamped');
+      elsif x.day > 0 then
+        perform _m069.chk('D ' || v || ': kept until then', _m069.sweep(e, w - interval '1 hour') is null and not _m069.due(e, w - interval '20 hours'), _m069.st(e));
+      end if;
+      perform _m069.chk('D ' || v || ': call ' || q || ' goes out', _m069.due(e, w), _m069.st(e));
+      a := _m069.talk(e, x.kind, w + interval '1 second', case v when 'half way' then 5 else 3 end);
+      perform _m069.is('D ' || v || ': call ' || q || ', who asked, ours so far',
+        coalesce((_m069.att(a)).requested_by, '-') || ' ' || screening_v2.phone_cycle_auto_dials(e), x.asked || ' ' || x.ours);
+      perform _m069.is('D ' || v || ': after call ' || q, _m069.now_at(e), case when x.ours = 3 then 'eligible done closed'
+        when v = 'half way' and q = 1 then 'reconnecting quick' else 'eligible next_day tomorrow' end);
+    end loop;
+    perform _m069.is('D ' || v || ': no fourth of ours', screening_v2.whatsapp_tap_press(t, w + interval '2 hours'), 'closed');
+    perform _m069.chk('D ' || v || ': nothing the day after', not _m069.due(e, w + interval '1 day'), _m069.st(e));
+    r := _m069.sweep(e, w + interval '15 minutes');
+    perform _m069.chk('D ' || v || ': scored after the last call', r->>'score_suppressed' = 'false' and r->>'attempt_id' = a::text
+      and r->>'covered' = case v when 'half way' then '5' else '3' end, coalesce(r::text, 'left alone'));
+    perform _m069.scored(e, w + interval '20 minutes');
+    perform _m069.chk('D ' || v || ': completed, one score', (_m069.eng(e)).state = 'completed'
+      and (select count(*) from screening_v2.assessments y where y.session_id = (_m069.eng(e)).session_id) = 1, _m069.st(e));
   end loop;
-  perform _m069.is('D their round ends at three', _m069.marks(e) || ' | ' || _m069.now_at(e), 'next_day next_day done | eligible done closed');
-  perform _m069.chk('D their round is scored', _m069.sweep(e, _m069.at(2, 900)) is not null, _m069.st(e));
+  q := null;
 
   -- a promised slot is kept: the wait never reaches past it, no quick call shortly before it, no dial before it
   for x in select * from (values (4, 2, 86400 * 0 + 14400, 'scheduled'), (6, 2, 300 + 540, 'scheduled'), (6, 2, 300 + 660, 'reconnecting'), (4, 2, 86400 * 3, 'scheduled')) c(pos, q, secs, want) loop
@@ -999,7 +1037,7 @@ begin
       if v_on <> v_live then d := d + 1; end if;
     end if;
   end loop;
-  perform _m069.chk('A bodies compared', k in (16, 17), k::text);
+  perform _m069.chk('A bodies compared', k = 18, k::text);
   perform _m069.chk('A the comparison can fail', d = 1, d::text);
   raise notice 'M069 PASS: % functions, % stories with the switch off', k, n - 1900;
 end;

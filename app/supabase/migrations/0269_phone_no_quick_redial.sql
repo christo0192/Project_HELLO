@@ -96,8 +96,8 @@ $$;
 
 -- Our own calls of one cycle that count in the three. Not: calls they placed, booked or asked for, a call that never got
 -- out (no dial, or the line refused it), and p_except.
--- In a round the chat opened every call is stamped as asked for, also ours after a drop: there each one counts.
-create or replace function screening_v2.phone_cycle_auto_dials(p_engagement_id uuid, p_except uuid default null)
+-- p_attempt_id counts by p_outcome: a call that is just ending, whose row does not have its outcome yet.
+create or replace function screening_v2.phone_cycle_auto_dials(p_engagement_id uuid, p_attempt_id uuid default null, p_outcome text default null)
 returns integer
 language sql
 stable
@@ -106,14 +106,14 @@ set search_path = pg_catalog, screening_v2
 as $$
   select count(*)::integer
     from screening_v2.phone_call_attempts a
+    cross join lateral (select case when a.id = p_attempt_id then p_outcome else a.outcome_class end as outcome) o
    where a.engagement_id = p_engagement_id
-     and a.id is distinct from p_except
      and a.kind in ('initial', 'no_answer_retry', 'reconnect')
-     and (a.requested_by is null or screening_v2.whatsapp_own_round(p_engagement_id))
+     and a.requested_by is null
      and (a.state <> 'abandoned' or a.abandon_reason is distinct from 'infra_deferred')
      and not (a.state = 'abandoned' and a.dial_started_at is null and a.answered_at is null)
-     and a.outcome_class is distinct from 'provider_error'
-     and not (coalesce(a.outcome_class in ('cancelled', 'window_closed'), false) and a.answered_at is null);
+     and o.outcome is distinct from 'provider_error'
+     and not (coalesce(o.outcome in ('cancelled', 'window_closed'), false) and a.answered_at is null);
 $$;
 
 -- An earlier call of this session carries a mark: its answers are being collected over several calls.
@@ -3029,11 +3029,7 @@ begin
      where ap.engagement_id = v_eng.id and ap.status in ('scheduled', 'confirmed') and ap.starts_at > p_now;
     -- This call counts by the outcome it gets below; the row does not have it yet.
     v_drop_used := coalesce(screening_v2.phone_max_dials_per_cycle() > 0
-      and screening_v2.phone_cycle_auto_dials(v_eng.id, v_att.id)
-          + case when v_att.kind in ('initial', 'no_answer_retry', 'reconnect') and (v_att.requested_by is null or screening_v2.whatsapp_own_round(v_eng.id))
-                      and v_outcome is distinct from 'provider_error'
-                      and not (coalesce(v_outcome in ('cancelled', 'window_closed'), false) and v_att.answered_at is null)
-                 then 1 else 0 end >= screening_v2.phone_max_dials_per_cycle(), false)
+      and screening_v2.phone_cycle_auto_dials(v_eng.id, v_att.id, v_outcome) >= screening_v2.phone_max_dials_per_cycle(), false)
       and not screening_v2.phone_engagement_callback_owed(v_eng.id)
       and not (v_att.kind = 'scheduled' and v_outcome is not distinct from 'provider_error');
 
@@ -4322,6 +4318,89 @@ begin
 end;
 $$;
 
+-- stamp_phone_attempt_dial: 0268, line 6211.
+create or replace function screening_v2.stamp_phone_attempt_dial(
+  p_attempt_id  uuid,
+  p_lease_token uuid,
+  p_line_id     uuid,
+  p_now         timestamptz)
+returns text
+language plpgsql
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+declare
+  v_eng_id  uuid;
+  v_created timestamptz;
+  v_line    uuid;
+  v_req     text;
+begin
+  if p_attempt_id is null or p_lease_token is null or p_now is null or not isfinite(p_now) then
+    return 'invalid';
+  end if;
+
+  select a.engagement_id, a.created_at into v_eng_id, v_created
+    from screening_v2.phone_call_attempts a where a.id = p_attempt_id;
+  if not found then
+    return 'fenced';
+  end if;
+
+  v_line := case when p_line_id is not null and exists (select 1 from screening_v2.phone_caller_lines l
+                                                          where l.id = p_line_id and l.state = 'active')
+                 then p_line_id end;
+
+  v_req := case
+    when exists (
+      select 1 from screening_v2.phone_inbound_calls i
+       where i.callback_engagement_id = v_eng_id
+         and i.outcome = 'stamped'
+         and i.callback_at <= v_created
+         and i.callback_at > v_created - make_interval(mins => screening_v2.phone_callback_ttl_minutes())
+         and not exists (select 1 from screening_v2.phone_call_attempts x
+                          where x.engagement_id = v_eng_id
+                            and x.id <> p_attempt_id
+                            and x.created_at >= i.callback_at
+                            and (x.state <> 'abandoned' or x.abandon_reason is distinct from 'infra_deferred')))
+      then 'callback'
+    when exists (
+      select 1 from screening_v2.whatsapp_threads t
+       where t.tap_engagement_id = v_eng_id
+         and t.tap_outcome = 'stamped'
+         and t.tap_at <= v_created
+         -- ▼ 0268 ask stamp
+         -- the ten minutes start when our reply was sent (whatsapp_tap_clock)
+         and screening_v2.whatsapp_tap_clock(t.id, v_created) > v_created - make_interval(mins => screening_v2.whatsapp_tap_ttl_minutes())
+         -- ▲ 0268 ask stamp
+         and not exists (select 1 from screening_v2.phone_call_attempts x
+                          where x.engagement_id = v_eng_id
+                            and x.id <> p_attempt_id
+                            and x.created_at >= t.tap_at
+                            and (x.state <> 'abandoned' or x.abandon_reason is distinct from 'infra_deferred')))
+      then 'wa_tap'
+    -- ▼ 0268 ask stamp own
+    -- a round the chat opened is dialled only when they asked for it: "yes", "tomorrow" or a time they chose
+    -- ▼ 0269 drop rule
+    -- was:     when screening_v2.whatsapp_own_round(v_eng_id) then 'wa_tap'
+    -- After a hang-up in the interview the calls that follow by themselves are ours, and count in our three.
+    when screening_v2.whatsapp_own_round(v_eng_id)
+         and not exists (select 1 from screening_v2.phone_call_attempts x
+                          where x.engagement_id = v_eng_id and x.id <> p_attempt_id and x.drop_rule is not null) then 'wa_tap'
+    -- ▲ 0269 drop rule
+    -- ▲ 0268 ask stamp own
+  end;
+
+  update screening_v2.phone_call_attempts
+     set dial_started_at = p_now, caller_line_id = v_line, requested_by = v_req
+   where id = p_attempt_id
+     and lease_token = p_lease_token
+     and lease_expires_at > p_now
+     and dial_started_at is null
+     and state in ('admitted','ringing');
+
+  return case when found then 'stamped' else 'fenced' end;
+end;
+$$;
+
 -- whatsapp_tap_press: 0268, line 2787.
 create or replace function screening_v2.whatsapp_tap_press(p_thread_id uuid, p_now timestamptz)
 returns text
@@ -5269,8 +5348,8 @@ revoke all on function screening_v2.phone_drop_quick_percent() from public, anon
 grant execute on function screening_v2.phone_drop_quick_percent() to service_role;
 revoke all on function screening_v2.phone_drop_position(uuid, integer) from public, anon, authenticated;
 grant execute on function screening_v2.phone_drop_position(uuid, integer) to service_role;
-revoke all on function screening_v2.phone_cycle_auto_dials(uuid, uuid) from public, anon, authenticated;
-grant execute on function screening_v2.phone_cycle_auto_dials(uuid, uuid) to service_role;
+revoke all on function screening_v2.phone_cycle_auto_dials(uuid, uuid, text) from public, anon, authenticated;
+grant execute on function screening_v2.phone_cycle_auto_dials(uuid, uuid, text) to service_role;
 revoke all on function screening_v2.phone_drop_earlier(uuid, uuid) from public, anon, authenticated;
 grant execute on function screening_v2.phone_drop_earlier(uuid, uuid) to service_role;
 revoke all on function screening_v2.phone_drop_session_held(uuid, uuid, timestamptz) from public, anon, authenticated;
@@ -5306,6 +5385,8 @@ grant execute on function screening_v2.confirm_candidate_voice_callback(uuid, ti
 revoke all on function screening_v2.schedule_phone_appointment(uuid, timestamptz, timestamptz, text, uuid, integer, timestamptz) from public, anon, authenticated;
 grant execute on function screening_v2.schedule_phone_appointment(uuid, timestamptz, timestamptz, text, uuid, integer, timestamptz) to service_role;
 revoke all on function screening_v2.phone_callback_press(uuid, timestamptz) from public, anon, authenticated, service_role;
+revoke all on function screening_v2.stamp_phone_attempt_dial(uuid, uuid, uuid, timestamptz) from public, anon, authenticated;
+grant execute on function screening_v2.stamp_phone_attempt_dial(uuid, uuid, uuid, timestamptz) to service_role;
 revoke all on function screening_v2.whatsapp_tap_press(uuid, timestamptz) from public, anon, authenticated;
 grant execute on function screening_v2.whatsapp_tap_press(uuid, timestamptz) to service_role;
 revoke all on function screening_v2.whatsapp_book_check(uuid, timestamptz, boolean, timestamptz) from public, anon, authenticated;

@@ -339,8 +339,8 @@ describe('0245 accent scores: the functions', () => {
       'phone_drop_recording_waits', 'phone_session_gate_stale', 'phone_drop_wait', 'phone_drop_nothing_left', 'phone_drop_over',
       'phone_attempt_score_suppression', 'phone_session_callback_leg', 'get_phone_assessment_state', 'finalize_phone_partial_sessions', 'sweep_phone_stranded_recordings',
       'work_probe_phone', 'reclaim_phone_attempt_leases', 'apply_phone_event', 'confirm_candidate_voice_callback', 'schedule_phone_appointment',
-      'phone_callback_press', 'whatsapp_tap_press', 'whatsapp_book_check', 'whatsapp_natural_ack_code', 'commit_phone_question_boundary',
-      'commit_phone_question_boundary_with_coverage', 'whatsapp_now_fits',
+      'phone_callback_press', 'stamp_phone_attempt_dial', 'whatsapp_tap_press', 'whatsapp_book_check', 'whatsapp_natural_ack_code',
+      'commit_phone_question_boundary', 'commit_phone_question_boundary_with_coverage', 'whatsapp_now_fits',
     ]);
     expect(ours).toEqual([
       '"screening_v2.candidate_accent_recordings(uuid)|recording_revoked_at"',

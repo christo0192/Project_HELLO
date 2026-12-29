@@ -128,7 +128,7 @@ const REVIEWED: Record<string, string> = {
   '0266_phone_inbound_own_time_confirm.sql': 'registered: lifts confirm_candidate_voice_callback (0257) plus marked blocks; the grant is the one from before (m065-own-time.test.ts)',
   '0268_whatsapp_ask_for_call.sql': 'registered: lifts admit (0256) and request_phone_rescreen (0257) plus marked hunks, and widens the cycle number CHECK (whatsapp-asked-call.test.ts)',
   '0262_closed_rights_bounded_deletes.sql': 'closes functions to the public role and gives the server its own right, function by function; no body, column or row of these objects changes (closed_rights_assert.sql)',
-  '0269_phone_no_quick_redial.sql': 'registered: seventeen bodies, each its newest one plus blocks marked `0269 drop rule` (m069-drop-rule-migration.test.ts)',
+  '0269_phone_no_quick_redial.sql': 'registered: eighteen bodies, each its newest one plus blocks marked `0269 drop rule` (m069-drop-rule-migration.test.ts)',
 };
 
 /** Later migrations that touch a phone body declared after 0114 and are not registered, each with the reason. */
