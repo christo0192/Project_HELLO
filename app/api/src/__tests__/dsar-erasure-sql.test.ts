@@ -347,6 +347,35 @@ describe.skipIf(!PGLITE_DIR)('candidate deletion on real SQL (PGlite, every migr
       expect(await said(p)).toBe('added');
     });
 
+    it('an open phone interview with a waiting dial: the dial is stopped, the interview stays whole', async () => {
+      const p = await withNumber();
+      await phoneEngagement(p);
+      const attempt = await id(
+        `insert into screening_v2.phone_call_attempts (engagement_id, attempt_seq, epoch, kind, ist_date, prior_engagement_state, session_id)
+         select id, 1, 1, 'reconnect', current_date, 'reconnecting', $2 from screening_v2.phone_engagements where candidate_id = $1 returning id`, [p.candidate, p.sessions[0]]);
+      await db.query(`update screening_v2.call_sessions set status = 'in_progress' where id = $1`, [p.sessions[0]]);
+      const dial = await id(`insert into screening_v2.job_queue (name, dedup_key) values ('phone.dial', 'phone.dial:' || $1) returning id`, [attempt]);
+      const other = await id(`insert into screening_v2.job_queue (name, dedup_key) values ('phone.dial', 'phone.dial:' || gen_random_uuid()) returning id`);
+      const interview = async () => rows(
+        `select s.status, a.state, e.state as engagement from screening_v2.phone_call_attempts a join screening_v2.call_sessions s on s.id = a.session_id
+           join screening_v2.phone_engagements e on e.id = a.engagement_id where a.id = $1`, [attempt]);
+      const before = await interview();
+      expect(await run(p)).toMatchObject({ success: false, failure: { code: 'undeletable_records_present' } });
+      expect(await rows(`select id, status, error_message from screening_v2.job_queue where id = any($1::uuid[]) order by status`, [`{${dial},${other}}`]))
+        .toEqual([{ id: dial, status: 'failed', error_message: 'phone_suppressed' }, { id: other, status: 'pending', error_message: null }]);
+      expect(await interview()).toEqual(before);
+      expect(await left(p)).toEqual(ALL);
+      expect(await listed()).toHaveLength(1);
+    });
+
+    it('an open interview without phone records is deleted like a finished one', async () => {
+      const p = await withNumber();
+      await db.query(`update screening_v2.call_sessions set status = 'in_progress' where id = $1`, [p.sessions[1]]);
+      expect(await run(p)).toMatchObject({ success: true });
+      expect(await left(p)).toEqual(NONE);
+      expect(await listed()).toHaveLength(1);
+    });
+
     it('an entry the person made stays as it is, and a second run changes nothing', async () => {
       const p = await withNumber();
       await db.query(`insert into screening_v2.phone_suppressions (candidate_id, phone_sha256, reason, source) values ($1, screening_v2.sha256_hex($2), 'candidate_opt_out', 'candidate')`, [p.candidate, NUMBER]);

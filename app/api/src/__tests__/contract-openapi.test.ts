@@ -2506,6 +2506,8 @@ describe('live handler shapes match documented schemas', () => {
     // 0203: then blanks the person in the Ask Hiku change log (fails closed too).
     mockRpc.mockImplementation((fn: string) => Promise.resolve(fn === 'mark_ashby_application_links_erased'
       ? { data: { status: 'ok', listed: 0, added: 0 }, error: null }
+      // 0094: the do-not-call list, before everything else.
+      : fn === 'suppress_candidate_phone' ? { data: { status: 'phone_absent' }, error: null }
       : fn === 'hiku_change_log_erase_candidate' || fn === 'hiku_sessions_erase_all' || fn === 'hiku_pictures_erase_all'
         ? { data: 0, error: null }
         : { data: null, error: { message: 'unknown rpc' } }));
@@ -2593,6 +2595,7 @@ describe('live handler shapes match documented schemas', () => {
       phone_number_verifications: ok([]), phone_rescreen_requests: ok([]), phone_test_gates: ok([]), reconciliation_log: ok([]), erasure_exceptions: ok([]),
       governance_audit: ok({ data: null, error: null }),
     });
+    mockRpc.mockResolvedValue({ data: { status: 'ok', already_suppressed: false, dials_stopped: 1 }, error: null });
     const res = await request(createContractApp()).post(`/api/dsar/${UUID_3}/delete`).set('Authorization', AUTH_HEADER);
     expect(res.status).toBe(409);
     expect(validateResponseBody(res.body, 'DSARDeleteConflict', spec)).toEqual([]);
