@@ -1914,6 +1914,7 @@ declare
   v_drop_used              boolean := false;  -- the three calls are used
   v_drop_next              timestamptz;
   v_drop_slot              timestamptz;
+  v_drop_withdrawn         boolean := false;  -- they withdrew while waiting: every booked slot goes too
   -- ▲ 0269 drop rule
 begin
   if p_source is null or p_source not in
@@ -2600,7 +2601,7 @@ begin
                             limit 1) then
         v_new_state := case when p_event_type = 'candidate.opt_out' then 'opted_out' else 'wrong_number' end;
         v_reason := case when p_event_type = 'candidate.opt_out' then 'candidate_opt_out' else 'wrong_number' end;
-        v_optout_pre_consent := true;   -- every booked slot goes with it
+        v_drop_withdrawn := true;   -- every booked slot goes with it
       -- ▲ 0269 drop rule
       -- ▲ 0114 C7-a
       -- ▼ 0114 C2-a
@@ -3349,6 +3350,18 @@ begin
        and status in ('scheduled','confirmed');
   end if;
   -- ▲ 0254 opt-out
+  -- ▼ 0269 drop rule
+  -- Who withdraws while waiting for the next call has no booked call left either (taken before call_sessions, as above).
+  if v_drop_withdrawn then
+    update screening_v2.phone_appointments
+       set status        = 'cancelled',
+           cancel_reason = 'engagement_cancelled',
+           version       = version + 1,
+           updated_at    = p_now
+     where engagement_id = v_eng.id
+       and status in ('scheduled','confirmed');
+  end if;
+  -- ▲ 0269 drop rule
 
   -- ▼ M065 inbound appointments
   -- The engagement ended through an inbound call: a slot booked before that call goes with it. An

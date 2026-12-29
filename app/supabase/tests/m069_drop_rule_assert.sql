@@ -85,6 +85,8 @@ begin
     perform screening_v2.whatsapp_tap_apply(p_t, 'now', 'text', p_at, false, true, p_at);
   elsif p_what = 'tomorrow' then
     perform screening_v2.whatsapp_apply_action(p_t, 'tomorrow', 'text', p_at, false, true, p_at);
+  elsif p_what = 'during it' then     -- noted while the call still runs, which no function of the chat does
+    update screening_v2.whatsapp_threads set tap_outcome = 'soon', tap_outcome_at = p_at where id = p_t;
   elsif p_what = 'thanks' then
     perform screening_v2.whatsapp_natural_ack(p_t, false, p_at);
   else
@@ -667,9 +669,10 @@ begin
 
   -- A round the chat opened. The call they asked for is not one of our three, those that follow a hang-up by themselves are. What they
   -- write after a hang-up makes the next call theirs when it asks for one, that one call only: a call now (also when it cannot
-  -- go out before the next day), tomorrow, a time. A plain "thanks" gets the same words from us and asks for nothing. One row
+  -- go out before the next day), tomorrow, a time. A plain "thanks" gets the same words from us and asks for nothing,
+  -- and what came before the hang-up asks for no call after it. One row
   -- is one call: its day, who asked, our calls so far, what they wrote how long before it, our answer.
-  foreach v in array array['asked once', 'asks again', 'half way', 'late evening', 'tomorrow', 'a time', 'thanks', 'one word, one call'] loop
+  foreach v in array array['asked once', 'asks again', 'half way', 'late evening', 'tomorrow', 'a time', 'thanks', 'during it', 'one word, one call'] loop
     n := n + 1; e := _m069.their_round('d' || n, n); t := (select h.id from screening_v2.whatsapp_threads h
       join screening_v2.phone_engagements g on g.application_link_id = h.application_link_id where g.id = e);
     q := 0;
@@ -698,6 +701,9 @@ begin
         ('thanks',       0, 0,     'initial',   'wa_tap', 0, null, null, null),
         ('thanks',       1, 0,     'initial',   '-',      1, 'thanks',      '13.5 hours', 'tap_out_of_hours'),
         ('thanks',       2, 0,     'initial',   '-',      2, 'thanks',      '23 hours',   'nat_ack'), ('thanks', 3, 0, 'initial', '-', 3, null, null, null),
+        ('during it',    0, 0,     'initial',   'wa_tap', 0, null, null, null),
+        ('during it',    1, 0,     'initial',   '-',      1, 'during it',   '86200 seconds', null),
+        ('during it',    2, 0,     'initial',   '-',      2, null, null, null), ('during it', 3, 0, 'initial', '-', 3, null, null, null),
         ('one word, one call', 0, 0, 'initial', 'wa_tap', 0, null, null, null),
         ('one word, one call', 1, 0, 'nobody',  'wa_tap', 0, 'tomorrow',    '23 hours',   'tomorrow'),
         ('one word, one call', 2, 0, 'initial', '-',      1, null, null, null), ('one word, one call', 3, 0, 'initial', '-', 2, null, null, null),

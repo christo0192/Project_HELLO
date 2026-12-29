@@ -10,6 +10,9 @@
 --
 -- SINCE 0268: admit_phone_attempt and phone_due_row_dialable have a marked 0268 place each (a call the candidate asks for
 -- on WhatsApp). The bodies below do not have it: put the two places back in here first, or 0268's promise is not kept.
+-- SINCE 0269: apply_phone_event and reclaim_phone_attempt_leases have marked 0269 blocks (no call straight back after a hang-up),
+-- which the bodies below do not have either: put them back in, or first empty phone_dial_rules.drop_quick_percent and wait until
+-- no interview waits for a later call.
 --
 -- BEFORE THE PULL REQUEST (the guard below fails the migration otherwise, and a failed migration blocks
 -- every deploy):
