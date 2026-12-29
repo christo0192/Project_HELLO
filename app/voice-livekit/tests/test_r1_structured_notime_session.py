@@ -81,7 +81,8 @@ ROLEPLAY_FORCED_CLOSE_SECONDS = 1920.0
 AGENDA_TEXT = "This interview usually takes about {minutes} minutes."
 STRUCTURED_MODULES = (
     "r1_structured_script", "r1_structured_conductor", "r1_structured_estimate", "r1_structured_lines",
-    "r1_structured_prompts", "r1_structured_guard", "r1_structured_session",
+    "r1_structured_prompts", "r1_structured_guard", "r1_structured_held", "r1_structured_left",
+    "r1_structured_session",
 )
 ROLEPLAY_CONTEXT = {"first_name": "Asha", "candidate_identity": "candidate", "round_id": "round",
                     "attempt_id": "attempt", "attempt": {}, "settings": {}}

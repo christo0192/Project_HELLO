@@ -41,7 +41,8 @@ from tests.test_r1_core import (  # noqa: E402
 
 STRUCTURED_MODULES = (
     "r1_structured_script", "r1_structured_conductor", "r1_structured_estimate", "r1_structured_lines",
-    "r1_structured_prompts", "r1_structured_guard", "r1_structured_session",
+    "r1_structured_prompts", "r1_structured_guard", "r1_structured_held", "r1_structured_left",
+    "r1_structured_session",
 )
 # The two opening switches (design 9.1 S5: "in every combination").
 COMBOS = {

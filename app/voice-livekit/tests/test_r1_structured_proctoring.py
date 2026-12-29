@@ -20,8 +20,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import itertools
+import json
 import os
 import sys
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -475,6 +478,897 @@ class StructuredRound5Holds(PhaseHelpers, StructuredSim, FaceCase):
         self.assertEqual(rows[self.core[0]["id"]]["first_turn"], index)
         self.assertNotIn(rows[self.core[0]["id"]]["status"], ("unanswered",))
         self.assertNotIn("not_understood", rows[self.core[0]["id"]]["flags"])
+
+
+# =================================================================================================
+# Part 4. Owner call 2026-12-28, fault 1: an answer given around a proctoring remark is never lost.
+# =================================================================================================
+NOT_ANSWER = {"kind": "off_topic", "coverage": "none", "missing": [], "criteria": "unclear", "gate": "unclear",
+              "changed_answer": False, "heard": None, "thin": True}
+THANKS = r1_meet_integrity.THANKS_LINE
+REPLY = "Okay, there is nobody else here with me."
+SHORT = "Alright then."
+
+
+class HeldHelpers(PhaseHelpers):
+    """The candidate's speech as separate events, so it can overlap her lines."""
+
+    def judge_replies_as_no_answer(self) -> None:
+        """The model reads everything as an answer but the plain replies to her remark."""
+        def read(answer: str) -> dict[str, Any]:
+            return dict(NOT_ANSWER) if answer in (REPLY, SHORT) else self.model.default_judge(answer)  # type: ignore[attr-defined]
+        self.model.judge_for = read  # type: ignore[attr-defined]
+
+    async def core(self, boot: Any) -> SimpleNamespace:
+        self.quiet()
+        self.judge_replies_as_no_answer()
+        self.topics = [topic(question="Can you walk me through the last model you put into production?"),
+                       topic(question="How did you decide what to monitor once it was live?"), topic()]
+        self.ctx_structured = structured_context(core=self.topics)
+        sim = await boot()
+        await self.reach(sim, R1Phase.CORE)
+        await self.tick(sim, 5)  # type: ignore[attr-defined]
+        return sim
+
+    def speaking(self, sim: SimpleNamespace) -> None:
+        sim.session.emit("user_state_changed", SimpleNamespace(old_state="listening", new_state="speaking"))
+
+    def silent(self, sim: SimpleNamespace) -> None:
+        sim.session.emit("user_state_changed", SimpleNamespace(old_state="speaking", new_state="listening"))
+
+    def final(self, sim: SimpleNamespace, text: str) -> None:
+        self.candidate_said.append(text)  # type: ignore[attr-defined]
+        sim.transcript.append((round(sim.clock.value, 1), "Candidate", text))
+        sim.session.emit("user_input_transcribed", SimpleNamespace(is_final=True, transcript=text))
+
+    async def commit(self, sim: SimpleNamespace, text: str) -> None:
+        with contextlib.suppress(r1_session.StopResponse):
+            await sim.session.agent.on_user_turn_completed(
+                None, SimpleNamespace(text_content=text, id=f"msg_held_{len(sim.transcript)}"))
+        await self.settle()  # type: ignore[attr-defined]
+
+    async def says(self, sim: SimpleNamespace, text: str, seconds: float = 1.0) -> None:
+        """Speaks for ``seconds``, stops, and the SDK commits the turn."""
+        self.speaking(sim)
+        await self.tick(sim, seconds)  # type: ignore[attr-defined]
+        self.final(sim, text)
+        self.silent(sim)
+        await self.commit(sim, text)
+
+    def asked(self, sim: SimpleNamespace, since: int) -> list[str]:
+        return questions_after(sim, since, [t["question"] for t in self.topics])
+
+    def index_of(self, text: str) -> int:
+        return next(r["index"] for r in self.writer.saved if r["speaker"] != "bot" and r["text"] == text)  # type: ignore[attr-defined]
+
+    def row_of(self, sim: SimpleNamespace, n: int = 0) -> dict[str, Any]:
+        return {r["topic_id"]: r for r in ledger_of(sim.interview)["topics"]}[self.topics[n]["id"]]
+
+
+class HeldAnswerInAnIntegrityWindow(HeldHelpers, StructuredSim, IntegritySim):
+    async def window(self, rule: str = "faces_multiple") -> tuple[SimpleNamespace, int]:
+        sim = await self.core(self.boot_int)
+        mark = len(sim.transcript)
+        self.ask(sim, rule, "0f0f0f0f")
+        await self.tick(sim, 2, step=0.5)
+        self.assertIn(r1_meet_integrity.LINES[rule], self.said(sim)[mark:])
+        return sim, mark
+
+    async def test_a_reply_and_then_the_answer_in_one_window_move_the_interview_on(self) -> None:
+        """The first real sequence: her "someone else in view" line, a short reply a few seconds later,
+        then the whole answer about 45 seconds long inside the same window."""
+        sim, mark = await self.window()
+        own_lines: list[str] = []
+        say = sim.interview._integrity_say
+
+        async def spy(text: str, marker: str, *args: Any, **kwargs: Any) -> bool:
+            own_lines.append(marker)
+            return await say(text, marker, *args, **kwargs)
+
+        sim.interview._integrity_say = spy
+        await self.says(sim, REPLY)
+        await self.says(sim, ANSWER, seconds=44)
+        judged = len(self.model.judge_calls())
+        await self.tick(sim, 12, step=0.5)
+        said = [text for _at, who, text in sim.transcript[mark:] if who == "Lexy"]
+        self.assertEqual(self.asked(sim, mark), [self.topics[1]["question"]], said)
+        self.assertEqual(own_lines, [], "the window's own thanks was said to an answer")
+        self.assertNotIn(CARRY_ON_LINE, said)
+        self.assertEqual(len(self.model.judge_calls()), judged, "the held answer was read more than once")
+        self.assertEqual(self.row_of(sim)["last_turn"], self.index_of(ANSWER))
+        await self.flushed(sim)
+        self.assertEqual([post["outcome"] for post in sim.posts], ["spoken"])
+        self.assertEqual(sim.posts[0]["reply_turn_indexes"], [])  # read together: both rows are scored
+
+    async def test_the_reading_knows_her_remark_and_only_a_held_reading_does(self) -> None:
+        sim, _mark = await self.window()
+        await self.says(sim, ANSWER, seconds=5)
+        await self.tick(sim, 12, step=0.5)
+        held = [texts for kind, texts in self.model.contexts if kind == "judge" and ANSWER in "".join(texts)]
+        self.assertTrue(any(r1_meet_integrity.LINES["faces_multiple"] in "".join(texts) for texts in held))
+        await self.says(sim, "We watched the error rate and the delay of every call.")
+        normal = [texts for kind, texts in self.model.contexts if kind == "judge"][-1]
+        self.assertNotIn(r1_meet_integrity.LINES["faces_multiple"], "".join(normal))
+
+    async def test_only_a_reply_gets_thanks_and_the_open_question_once(self) -> None:
+        sim, mark = await self.window()
+        await self.says(sim, REPLY)
+        await self.tick(sim, 9, step=0.5)
+        said = [text for _at, who, text in sim.transcript[mark:] if who == "Lexy"]
+        self.assertEqual(said.count(THANKS), 1, said)
+        self.assertEqual(self.asked(sim, mark), [self.topics[0]["question"]], said)
+        self.assertIsNone(self.row_of(sim)["first_turn"])
+        self.assertIn("held_turns", self.row_of(sim)["flags"])
+        await self.flushed(sim)
+        self.assertEqual(sim.posts[0]["reply_turn_indexes"], [self.index_of(REPLY)])
+
+    async def test_no_word_at_all_gets_the_open_question_once(self) -> None:
+        sim, mark = await self.window()
+        await self.tick(sim, 9, step=0.5)
+        said = [text for _at, who, text in sim.transcript[mark:] if who == "Lexy"]
+        self.assertNotIn(THANKS, said)
+        self.assertEqual(self.asked(sim, mark), [self.topics[0]["question"]], said)
+
+    async def test_an_answer_the_sdk_never_commits_is_counted_from_its_row(self) -> None:
+        sim, mark = await self.window()
+        self.speaking(sim)
+        await self.tick(sim, 6)
+        self.final(sim, ANSWER)
+        self.silent(sim)
+        await self.tick(sim, 16, step=0.5)
+        self.assertEqual(self.asked(sim, mark), [self.topics[1]["question"]])
+        self.assertEqual(self.row_of(sim)["first_turn"], self.index_of(ANSWER))
+        await self.flushed(sim)
+        self.assertEqual(sim.posts[0]["reply_turn_indexes"], [])
+
+    async def test_a_commit_that_comes_after_its_words_were_counted_decides_nothing_twice(self) -> None:
+        sim, mark = await self.window()
+        self.speaking(sim)
+        await self.tick(sim, 6)
+        self.final(sim, ANSWER)
+        self.silent(sim)
+        await self.tick(sim, 16, step=0.5)
+        self.assertEqual(self.asked(sim, mark), [self.topics[1]["question"]])
+        await self.commit(sim, ANSWER)
+        await self.tick(sim, 3)
+        self.assertEqual(self.asked(sim, mark), [self.topics[1]["question"]])
+        self.assertIsNone(self.row_of(sim, 1)["first_turn"])
+
+    async def test_a_late_reading_keeps_the_topic_open_and_the_words_out(self) -> None:
+        sim, mark = await self.window()
+        self.model.judge_delay = 60.0
+        await self.says(sim, ANSWER, seconds=5)
+        await self.tick(sim, 14, step=0.5)
+        said = [text for _at, who, text in sim.transcript[mark:] if who == "Lexy"]
+        self.assertEqual(self.asked(sim, mark), [self.topics[0]["question"]], said)
+        self.assertIsNone(self.row_of(sim)["first_turn"])
+        await self.flushed(sim)
+        self.assertEqual(sim.posts[0]["reply_turn_indexes"], [self.index_of(ANSWER)])
+
+    async def test_a_turn_committed_while_the_held_words_are_read_is_judged_with_them(self) -> None:
+        sim, mark = await self.window()
+        self.model.judge_delay = 1.0
+        await self.says(sim, ANSWER, seconds=5)
+        self.model.judge_delay = 0.0
+        more = "And after that I also watched the error rate for a month."
+        reading = asyncio.create_task(self.tick(sim, 9, step=0.5))
+        await reading
+        await self.says(sim, more)
+        await self.tick(sim, 6, step=0.5)
+        judged = [json.loads(texts[-1]) for kind, texts in self.model.contexts if kind == "judge"]
+        self.assertTrue(any(ANSWER in call["answers_so_far"] for call in judged))
+        self.assertNotIn(self.topics[0]["question"], self.asked(sim, mark))
+
+    async def test_an_exit_while_the_report_waits_sends_it_unchanged_before_the_end(self) -> None:
+        sim, _mark = await self.window()
+        self.model.judge_delay = 60.0
+        await self.says(sim, ANSWER, seconds=5)
+        for _ in range(40):
+            await self.tick(sim, 0.25, step=0.25)
+            if not sim.interview._integrity.holding:
+                break
+        self.assertEqual(sim.posts, [], "the report went out before the words were read")
+        sim.task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await sim.task
+        self.assertEqual(len(sim.posts), 1)
+        self.assertEqual(sim.posts[0]["reply_turn_indexes"], [self.index_of(ANSWER)])
+
+    async def test_a_departure_while_words_wait_sends_the_report_unchanged(self) -> None:
+        sim, _mark = await self.window()
+        await self.says(sim, ANSWER, seconds=5)
+        sim.interview._candidate_departed = True
+        sim.interview._candidate_present = False
+        sim.interview._wake()
+        await self.tick(sim, 1, step=0.5)
+        await self.flushed(sim)
+        self.assertEqual([post["reply_turn_indexes"] for post in sim.posts], [[self.index_of(ANSWER)]])
+
+    async def test_a_window_without_words_leaves_nothing_behind_for_the_next_hold(self) -> None:
+        sim, _mark = await self.window()
+        self.assertTrue(sim.interview._held_remarked)
+        await self.tick(sim, 9, step=0.5)
+        self.assertFalse(sim.interview._held_remarked)
+        self.assertFalse(sim.interview._held_waiting())
+
+    async def test_a_failed_reading_never_breaks_the_turn_or_the_window(self) -> None:
+        sim, mark = await self.window()
+        with mock.patch.object(sim.interview._conductor, "held_call", side_effect=RuntimeError):
+            await self.says(sim, ANSWER, seconds=5)
+            await self.tick(sim, 9, step=0.5)
+        self.assertEqual(self.asked(sim, mark), [self.topics[0]["question"]])
+        await self.flushed(sim)
+        self.assertEqual(sim.posts[0]["reply_turn_indexes"], [self.index_of(ANSWER)])
+
+    async def test_words_after_a_routine_check_stay_out_while_its_flag_is_open(self) -> None:
+        sim, mark = await self.window("voice_mismatch")
+        await self.says(sim, ANSWER, seconds=5)
+        await self.tick(sim, 12, step=0.5)
+        self.assertEqual(self.asked(sim, mark), [self.topics[0]["question"]])
+        await self.flushed(sim)
+        self.assertEqual(sim.posts[0]["reply_turn_indexes"], [self.index_of(ANSWER)])
+
+    async def test_words_after_a_routine_check_count_once_its_flag_was_cleared(self) -> None:
+        sim, mark = await self.window("voice_mismatch")
+        self.clear(sim, "voice_mismatch", "0f0f0f0f")
+        await self.says(sim, ANSWER, seconds=5)
+        await self.tick(sim, 12, step=0.5)
+        self.assertEqual(self.asked(sim, mark), [self.topics[1]["question"]])
+
+
+class HeldAnswerAroundAnIdentityLine(HeldHelpers, StructuredSim, IdentCase):
+    async def lips(self) -> tuple[SimpleNamespace, int]:
+        """The second real sequence: the answer is in progress when the lips line starts, and it goes on."""
+        async def boot() -> SimpleNamespace:
+            return await self.boot_ident("on", extra_env=QUIET_OPENING)
+        sim = await self.core(boot)
+        mark = len(sim.transcript)
+        self.speaking(sim)
+        await self.tick(sim, 3)
+        sim.session.manual = True  # her line plays until release()
+        self.ipacket(sim, lips="still", le=1)
+        for _ in range(24):
+            await self.tick(sim, 0.25, step=0.25)
+            if self.ident_said(sim):
+                break
+        self.assertEqual(len(self.ident_said(sim)), 1, sim.transcript[mark:])
+        return sim, mark
+
+    def held_rows(self, sim: SimpleNamespace) -> list[dict]:
+        return [row for row in self.rows(sim) if row.get("kind") == "candidate_held"]
+
+    async def ends(self, sim: SimpleNamespace, **state: Any) -> None:
+        for _ in range(14):
+            self.ipacket(sim, **state)
+            await self.tick(sim, 1, step=0.5)
+
+    async def test_an_answer_begun_before_the_line_counts_and_is_not_marked_held(self) -> None:
+        sim, mark = await self.lips()
+        self.final(sim, ANSWER)
+        sim.session.release()
+        await self.settle()
+        self.silent(sim)
+        await self.commit(sim, ANSWER)
+        await self.ends(sim, lips="still", le=1)
+        said = [text for _at, who, text in sim.transcript[mark:] if who == "Lexy"]
+        self.assertEqual(self.held_rows(sim), [])
+        self.assertNotIn(CARRY_ON_LINE, said)
+        self.assertEqual(self.asked(sim, mark), [self.topics[1]["question"]], said)
+        self.assertEqual(self.row_of(sim)["first_turn"], self.index_of(ANSWER))
+        self.assertNotEqual(self.row_of(sim)["status"], "declined")
+
+    async def test_the_same_answer_with_its_commit_dropped_by_the_sdk_counts_once(self) -> None:
+        sim, mark = await self.lips()
+        self.final(sim, ANSWER)
+        self.silent(sim)
+        sim.session.release()
+        await self.ends(sim, lips="still", le=1)
+        self.assertEqual(self.asked(sim, mark), [self.topics[1]["question"]])
+        self.assertEqual(self.row_of(sim)["first_turn"], self.index_of(ANSWER))
+        self.assertEqual(self.held_rows(sim), [])
+
+    async def test_begun_before_and_unreadable_carries_on_and_keeps_the_topic_open(self) -> None:
+        sim, mark = await self.lips()
+        self.final(sim, SHORT)
+        sim.session.release()
+        await self.settle()
+        self.silent(sim)
+        await self.commit(sim, SHORT)
+        await self.ends(sim, lips="still", le=1)
+        said = [text for _at, who, text in sim.transcript[mark:] if who == "Lexy"]
+        self.assertNotIn(self.topics[1]["question"], self.asked(sim, mark))
+        self.assertEqual((CARRY_ON_LINE in said) + len(self.asked(sim, mark)), 1, said)
+        self.assertEqual(self.held_rows(sim), [], "words begun before her remark are never excluded")
+
+    async def test_a_pause_before_the_first_words_came_is_the_same_speech(self) -> None:
+        sim, mark = await self.lips()
+        self.silent(sim)  # their transcript is a second or two behind
+        await self.tick(sim, 1, step=0.25)
+        self.speaking(sim)
+        await self.tick(sim, 2, step=0.25)
+        self.final(sim, ANSWER)
+        sim.session.release()
+        await self.settle()
+        self.silent(sim)
+        await self.commit(sim, ANSWER)
+        await self.ends(sim, lips="still", le=1)
+        self.assertEqual(self.held_rows(sim), [])
+        self.assertEqual(self.asked(sim, mark), [self.topics[1]["question"]])
+
+    async def test_a_noise_as_the_line_starts_does_not_let_later_words_count(self) -> None:
+        async def boot() -> SimpleNamespace:
+            return await self.boot_ident("on", extra_env=QUIET_OPENING)
+        sim = await self.core(boot)
+        sim.session.manual = True
+        self.speaking(sim)
+        self.ipacket(sim, face="mismatch", fe=1)
+        for _ in range(24):
+            await self.tick(sim, 0.25, step=0.25)
+            if self.ident_said(sim):
+                break
+        self.silent(sim)  # a cough: no transcript
+        sim.session.release()
+        sim.session.manual = False
+        await self.ibeat(sim, 4, step=0.25, face="mismatch", fe=1)
+        await self.says(sim, ANSWER, seconds=5)  # the wrong face is still there
+        self.ipacket(sim, face="ok", fe=1)
+        await self.ibeat(sim, 10, step=0.25, face="ok", fe=1)
+        self.assertEqual([row["transcript_turn_index"] for row in self.held_rows(sim)], [self.index_of(ANSWER)])
+        self.assertIsNone(self.row_of(sim)["first_turn"])
+
+    async def wrong_face(self) -> tuple[SimpleNamespace, int]:
+        async def boot() -> SimpleNamespace:
+            return await self.boot_ident("on", extra_env=QUIET_OPENING)
+        sim = await self.core(boot)
+        mark = len(sim.transcript)
+        self.ipacket(sim, face="mismatch", fe=1)
+        await self.ibeat(sim, 2.0, step=0.25, face="mismatch", fe=1)
+        self.assertEqual(len(self.ident_said(sim)), 1)
+        return sim, mark
+
+    async def test_words_while_the_wrong_face_is_still_there_are_excluded_and_the_question_is_asked_again(self) -> None:
+        sim, mark = await self.wrong_face()
+        await self.says(sim, ANSWER, seconds=5)
+        self.ipacket(sim, face="ok", fe=1)
+        await self.ibeat(sim, 8, step=0.25, face="ok", fe=1)
+        self.assertEqual([row["transcript_turn_index"] for row in self.held_rows(sim)], [self.index_of(ANSWER)])
+        said = [text for _at, who, text in sim.transcript[mark:] if who == "Lexy"]
+        self.assertNotIn(self.topics[1]["question"], self.asked(sim, mark), said)
+        self.assertIn(self.topics[0]["question"], self.asked(sim, mark), said)
+        self.assertIsNone(self.row_of(sim)["first_turn"])
+
+    async def test_an_exit_while_a_held_record_waits_sends_it_unchanged(self) -> None:
+        sim, _mark = await self.lips()
+        self.model.judge_delay = 60.0
+        self.final(sim, ANSWER)
+        sim.session.release()
+        await self.settle()
+        self.silent(sim)
+        await self.commit(sim, ANSWER)
+        self.assertEqual(self.held_rows(sim), [], "the record went out before the words were read")
+        sim.task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await sim.task
+        self.assertEqual([row["transcript_turn_index"] for row in self.held_rows(sim)], [self.index_of(ANSWER)])
+
+
+class HeldAnswerAfterAFaceHoldThatSaysACutLineAgain(HeldHelpers, StructuredSim, IdentCase):
+    async def test_the_answer_in_progress_when_the_next_remark_starts_counts(self) -> None:
+        """The remark of a hold that ended is over: the next remark decides for itself what was begun before it."""
+        self.quiet()
+        question = "Can you walk me through the last model you put into production?"
+        self.topics = [topic(question=question), topic(question="How did you decide what to monitor once it was live?")]
+        self.ctx_structured = structured_context(core=self.topics)
+        sim = await self.boot_ident("on", face="on", extra_env=QUIET_OPENING, session="queue")
+        self.send(sim, "present", episode="6-0")  # a line that starts before the first packet is never cut
+        sim.session.held.add(question)
+        await self.reach(sim, R1Phase.CORE)
+        for _ in range(40):
+            if sim.session.current_speech is not None and sim.session.current_speech.text == question:
+                break
+            await self.tick(sim, 1)
+        self.assertEqual(sim.session.current_speech.text, question)
+        self.send(sim, "absent", episode="6-1")  # the question is cut
+        await self.tick(sim, 3, step=0.25)
+        sim.session.held.clear()
+        mark = len(sim.transcript)
+        self.send(sim, "present", episode="6-1")  # and said again
+        await self.tick(sim, 14, step=0.25)
+        self.assertEqual(sim.interview._face.requeued, 1)
+        self.assertEqual(self.asked(sim, mark), [question])
+
+        self.speaking(sim)
+        await self.tick(sim, 3)
+        sim.session.manual = True
+        self.ipacket(sim, lips="still", le=1)
+        for _ in range(24):
+            await self.tick(sim, 0.25, step=0.25)
+            if self.ident_said(sim):
+                break
+        self.assertEqual(len(self.ident_said(sim)), 1)
+        self.final(sim, ANSWER)
+        sim.session.release()
+        await self.settle()
+        self.silent(sim)
+        await self.commit(sim, ANSWER)
+        for _ in range(14):
+            self.ipacket(sim, lips="still", le=1)
+            await self.tick(sim, 1, step=0.5)
+        self.assertEqual([r for r in self.rows(sim) if r.get("kind") == "candidate_held"], [])
+        self.assertEqual(self.row_of(sim)["first_turn"], self.index_of(ANSWER))
+        self.assertEqual(self.asked(sim, mark), [question, self.topics[1]["question"]])
+
+
+class HeldAnswerInAFaceHold(HeldHelpers, StructuredSim, FaceCase):
+    async def test_an_answer_given_out_of_view_moves_the_interview_on(self) -> None:
+        async def boot() -> SimpleNamespace:
+            return await self.boot_face("on")
+        sim = await self.core(boot)
+        mark = len(sim.transcript)
+        self.send(sim, "absent", episode="6-1")
+        await self.tick(sim, 2, step=0.25)
+        await self.says(sim, ANSWER, seconds=4)
+        self.send(sim, "present", episode="6-1")
+        await self.tick(sim, 8, step=0.5)
+        self.assertEqual(self.asked(sim, mark), [self.topics[1]["question"]])
+        self.assertNotIn(CARRY_ON_LINE, self.said(sim)[mark:])
+        self.assertEqual([r for r in self.rows(sim) if r.get("kind") == "candidate_held"], [])
+
+    async def test_two_holds_in_a_row_read_the_words_of_both_once(self) -> None:
+        async def boot() -> SimpleNamespace:
+            return await self.boot_face("on")
+        sim = await self.core(boot)
+        mark = len(sim.transcript)
+        for n in range(2):
+            self.send(sim, "absent", episode=f"6-{n}")
+            await self.tick(sim, 2, step=0.25)
+            await self.says(sim, SHORT if n == 0 else ANSWER, seconds=3)
+            self.send(sim, "present", episode=f"6-{n}")
+            await self.tick(sim, 6, step=0.5)
+        self.assertEqual(self.asked(sim, mark), [self.topics[0]["question"], self.topics[1]["question"]])
+        held = [r["transcript_turn_index"] for r in self.rows(sim) if r.get("kind") == "candidate_held"]
+        self.assertEqual(held, [self.index_of(SHORT)])
+
+
+class HeldAnswerInACameraPause(HeldHelpers, StructuredSim):
+    async def pause(self, words: str) -> list[str]:
+        async def boot() -> SimpleNamespace:
+            return await self.boot("on", mic="on", cam="on", meet=True)
+        sim = await self.core(boot)
+        mark = len(sim.transcript)
+        self.media(sim, cam="off")
+        await self.tick(sim, 5)
+        await self.says(sim, words, seconds=4)
+        self.media(sim, cam="on")
+        await self.tick(sim, 6)
+        self.sim = sim
+        self.assertIs(sim.interview.machine.phase, R1Phase.CORE)
+        return [text for _at, who, text in sim.transcript[mark:] if who == "Lexy"]
+
+    async def test_an_answer_in_the_pause_goes_straight_to_the_next_question(self) -> None:
+        said = await self.pause(ANSWER)
+        self.assertNotIn(RESUME_LINE, said)
+        self.assertTrue(any(self.topics[1]["question"] in text for text in said), said)
+        self.assertFalse(any(self.topics[0]["question"] in text for text in said), said)
+
+    async def test_a_commit_with_one_more_word_during_the_reading_is_read_too(self) -> None:
+        async def boot() -> SimpleNamespace:
+            return await self.boot("on", mic="on", cam="on", meet=True)
+        sim = await self.core(boot)
+        mark = len(sim.transcript)
+        self.media(sim, cam="off")
+        await self.tick(sim, 5)
+        self.speaking(sim)
+        await self.tick(sim, 4)
+        self.final(sim, ANSWER)
+        self.silent(sim)
+        self.model.judge_delay = 0.6
+        self.media(sim, cam="on")
+        for _ in range(60):
+            await self.tick(sim, 0.05, step=0.05)
+            if sim.interview._held_lock.locked():
+                break
+        self.assertTrue(sim.interview._held_lock.locked())
+        await self.commit(sim, ANSWER + " Yes.")
+        await self.tick(sim, 8, step=0.25)
+        self.assertEqual(self.asked(sim, mark)[:1], [self.topics[1]["question"]])
+        self.assertEqual(len(sim.interview._conductor._topics[0].answers), 1)
+
+    async def test_a_reply_in_the_pause_gets_the_resume_line_and_the_question_as_today(self) -> None:
+        said = await self.pause(REPLY)
+        self.assertIn(RESUME_LINE, said)
+        self.assertEqual(sum(self.topics[0]["question"] in text for text in said), 1, said)
+
+
+class HeldYesOnAMustHave(HeldHelpers, StructuredSim, IntegritySim):
+    async def test_yes_it_is_only_me_passes_and_ends_nothing(self) -> None:
+        self.quiet()
+        self.topics = [topic("criteria", question="Are you able to work from our Bengaluru office?",
+                             pass_rule="Says yes to working from Bengaluru."), topic("criteria", pass_rule="Says yes.")]
+        self.ctx_structured = structured_context(checks=self.topics)
+        sim = await self.boot_int()
+        await self.reach(sim, R1Phase.QUALIFY)
+        yes = "Yes, it's only me here."
+        self.model.judge_for = lambda answer: dict(NOT_ANSWER) if answer == yes else self.model.default_judge(answer)
+        await self.tick(sim, 5)
+        mark = len(sim.transcript)
+        self.ask(sim, "faces_multiple", "0f0f0f0f")
+        await self.tick(sim, 2, step=0.5)
+        await self.says(sim, yes)
+        await self.tick(sim, 9, step=0.5)
+        self.assertEqual(self.asked(sim, mark), [self.topics[0]["question"]])
+        state = sim.interview._conductor.current_topic
+        self.assertEqual((state.live_gate, state.answers), (None, []))
+
+
+# =================================================================================================
+# Part 5. The candidate leaves the Meet call; the bridge stays (owner call 2026-12-28, fault 3).
+# =================================================================================================
+class LeaveHelpers(HeldHelpers):
+    """The API's attribute on the bridge participant.  Recall's event times are wall-clock."""
+
+    def tell(self, sim: SimpleNamespace, state: str, ago: float = 0.0, emit: bool = True) -> None:
+        # An ``in`` may carry the very time of the ``left`` before it (a rejoin seen before the leave).
+        sim.told = max(getattr(sim, "told", 0) + (state == "left"), int((time.time() - ago) * 1000))
+        sim.bridge.attributes["r1_meet_candidate"] = f"{state}:{sim.told}"
+        if emit:
+            sim.ctx.room.emit("participant_attributes_changed", {}, sim.bridge)
+
+    async def boot_call(self) -> SimpleNamespace:
+        return await self.boot_face("on", session="queue")  # type: ignore[attr-defined]
+
+    def rejoins(self, sim: SimpleNamespace) -> int:
+        return self.said(sim).count(self.render(sim, "L-REJOIN"))  # type: ignore[attr-defined]
+
+
+class TheCandidateLeavesTheCall(LeaveHelpers, StructuredSim, FaceCase):
+    async def test_left_pauses_and_nothing_more_is_said_until_they_are_back(self) -> None:
+        sim = await self.core(self.boot_call)
+        self.tell(sim, "left")
+        await self.tick(sim, 2)
+        self.assertIs(sim.interview.machine.phase, R1Phase.PAUSED_DISCONNECTED)
+        before = len(sim.transcript)
+        await self.tick(sim, 60)
+        self.assertEqual(sim.transcript[before:], [])
+        self.tell(sim, "in")
+        await self.tick(sim, 4)
+        self.assertIs(sim.interview.machine.phase, R1Phase.CORE)
+        self.assertEqual(self.rejoins(sim), 1)
+        self.assertEqual(self.asked(sim, before), [self.topics[0]["question"]])
+
+    async def test_ninety_seconds_from_the_leave_end_the_interview_as_candidate_left(self) -> None:
+        sim = await self.core(self.boot_call)
+        self.tell(sim, "left", ago=8)
+        await self.tick(sim, 80, step=10)
+        self.assertFalse(sim.early_ends)
+        await self.tick(sim, 3)
+        self.assertEqual(sim.early_ends[0][0], "candidate_left")
+
+    async def test_the_age_of_the_leave_is_at_most_ten_seconds(self) -> None:
+        sim = await self.core(self.boot_call)
+        self.tell(sim, "left", ago=3600)
+        await self.tick(sim, 78, step=13)
+        self.assertFalse(sim.early_ends)
+        await self.tick(sim, 5)
+        self.assertEqual(sim.early_ends[0][0], "candidate_left")
+
+    async def test_a_return_just_before_the_ninety_seconds_goes_on(self) -> None:
+        sim = await self.core(self.boot_call)
+        self.tell(sim, "left")
+        await self.tick(sim, 88, step=11)
+        self.tell(sim, "in")
+        await self.tick(sim, 5)
+        self.assertFalse(sim.early_ends)
+        self.assertEqual(self.rejoins(sim), 1)
+        self.assertIs(sim.interview.machine.phase, R1Phase.CORE)
+
+    async def test_the_line_she_is_saying_is_cut_and_said_again_after_the_return(self) -> None:
+        self.quiet()
+        first = topic(question="Can you walk me through the last model you put into production?")
+        self.topics = [first, topic()]
+        self.ctx_structured = structured_context(core=self.topics)
+        sim = await self.boot_call()
+        sim.session.held.add(first["question"])
+        await self.reach(sim, R1Phase.CORE)
+        for _ in range(40):
+            if sim.session.current_speech is not None and sim.session.current_speech.text == first["question"]:
+                break
+            await self.tick(sim, 1)
+        self.assertEqual(sim.session.current_speech.text, first["question"])
+        sim.session.held.clear()
+        cuts = sim.session.interrupts
+        self.tell(sim, "left")
+        await self.settle()
+        self.assertEqual(sim.session.interrupts, cuts + 1)
+        self.assertIsNone(sim.session.current_speech)
+        await self.tick(sim, 3)
+        mark = len(sim.transcript)
+        self.tell(sim, "in")
+        await self.tick(sim, 4)
+        self.assertEqual(self.asked(sim, mark), [first["question"]])
+
+    async def test_left_in_a_hold_ends_the_hold_and_the_wait_begins(self) -> None:
+        sim = await self.core(self.boot_call)
+        self.send(sim, "absent", episode="8-1")
+        await self.tick(sim, 2, step=0.5)
+        self.assertIs(sim.interview.machine.phase, R1Phase.PAUSED_MEDIA)
+        self.tell(sim, "left")
+        await self.tick(sim, 3)
+        before = len(sim.transcript)
+        self.assertIs(sim.interview.machine.phase, R1Phase.PAUSED_DISCONNECTED)
+        for _ in range(8):
+            self.send(sim, "absent", episode="8-1")  # an empty chair is no news
+            await self.tick(sim, 4)
+        self.assertEqual(sim.transcript[before:], [])
+        self.send(sim, "present", episode="8-1")
+        self.tell(sim, "in")
+        await self.tick(sim, 5)
+        self.assertIs(sim.interview.machine.phase, R1Phase.CORE)
+        self.assertEqual(self.rejoins(sim), 1)
+
+    async def test_left_as_she_closes_is_ignored_and_the_goodbye_is_said_whole(self) -> None:
+        self.quiet()
+        self.topics = [topic()]
+        self.ctx_structured = structured_context(core=self.topics)
+        sim = await self.boot_call()
+        await self.reach(sim, R1Phase.CORE)
+        goodbye = self.render(sim, "L-CLOSE")
+        sim.session.held.add(goodbye)
+        for _ in range(12):
+            if sim.session.current_speech is not None and sim.session.current_speech.text == goodbye:
+                break
+            await self.says(sim, ANSWER if sim.interview.machine.phase is R1Phase.CORE else "No, that is all from me.")
+            await self.tick(sim, 6)
+        self.assertEqual(sim.session.current_speech.text, goodbye)
+        cuts = sim.session.interrupts
+        self.tell(sim, "left")
+        await self.settle()
+        self.assertEqual(sim.session.interrupts, cuts)
+        sim.session.release()
+        await self.tick(sim, 5)
+        self.assertEqual(sim.early_ends[0][0], "complete")
+
+    async def test_the_last_words_of_somebody_who_left_do_not_bring_them_back(self) -> None:
+        sim = await self.core(self.boot_call)
+        self.speaking(sim)
+        await self.tick(sim, 3)
+        self.tell(sim, "left")
+        self.final(sim, SHORT)
+        self.silent(sim)
+        await self.commit(sim, SHORT)
+        mark = len(sim.transcript)
+        await self.tick(sim, 30)
+        self.assertIs(sim.interview.machine.phase, R1Phase.PAUSED_DISCONNECTED)
+        self.assertEqual(sim.transcript[mark:], [])
+
+    async def test_new_speech_after_left_means_somebody_is_there(self) -> None:
+        sim = await self.core(self.boot_call)
+        self.tell(sim, "left")
+        await self.tick(sim, 5)
+        self.speaking(sim)
+        await self.tick(sim, 1)
+        self.assertIs(sim.interview.machine.phase, R1Phase.PAUSED_DISCONNECTED)  # a noise is not enough
+        mark = len(sim.transcript)
+        self.final(sim, SHORT)
+        self.silent(sim)
+        await self.commit(sim, SHORT)
+        await self.tick(sim, 5)
+        self.assertIs(sim.interview.machine.phase, R1Phase.CORE)
+        self.assertEqual(self.rejoins(sim), 1)
+        self.assertEqual(len(self.asked(sim, mark)), 1)
+
+    async def test_a_bridge_that_reconnects_does_not_bring_the_candidate_back(self) -> None:
+        sim = await self.core(self.boot_call)
+        self.tell(sim, "left")
+        await self.tick(sim, 10)
+        sim.ctx.room.emit("participant_disconnected", sim.bridge)
+        await self.tick(sim, 2)
+        sim.bridge.attributes = {}
+        sim.ctx.room.emit("participant_connected", sim.bridge)
+        before = len(sim.transcript)
+        await self.tick(sim, 60)
+        self.assertEqual(sim.transcript[before:], [])
+        await self.tick(sim, 20)
+        self.assertEqual(sim.early_ends[0][0], "candidate_left")  # one grace, not two
+
+    async def test_the_bridge_reconnects_and_then_they_are_back_once(self) -> None:
+        sim = await self.core(self.boot_call)
+        self.tell(sim, "left")
+        await self.tick(sim, 10)
+        sim.ctx.room.emit("participant_disconnected", sim.bridge)
+        sim.ctx.room.emit("participant_connected", sim.bridge)
+        await self.tick(sim, 5)
+        self.tell(sim, "in")
+        await self.tick(sim, 10)
+        self.assertEqual(self.rejoins(sim), 1)
+        self.assertIs(sim.interview.machine.phase, R1Phase.CORE)
+
+    async def test_an_older_left_never_overwrites_a_newer_in(self) -> None:
+        sim = await self.core(self.boot_call)
+        self.tell(sim, "in")
+        mark = len(sim.transcript)
+        sim.bridge.attributes["r1_meet_candidate"] = f"left:{sim.told - 1}"
+        sim.ctx.room.emit("participant_attributes_changed", {}, sim.bridge)
+        for junk in ("left", "left:", "gone:99999999999999", f"left:{sim.told + 5}x", 7):
+            sim.bridge.attributes["r1_meet_candidate"] = junk
+            sim.ctx.room.emit("participant_attributes_changed", {}, sim.bridge)
+        await self.tick(sim, 2)
+        self.assertIs(sim.interview.machine.phase, R1Phase.CORE)
+        self.assertEqual(sim.transcript[mark:], [])
+
+    async def test_a_quick_leave_and_return_still_gets_the_welcome_and_the_question(self) -> None:
+        sim = await self.core(self.boot_call)
+        mark = len(sim.transcript)
+        self.tell(sim, "left")
+        self.tell(sim, "in")
+        await self.tick(sim, 5)
+        self.assertEqual(self.rejoins(sim), 1)
+        self.assertEqual(self.asked(sim, mark), [self.topics[0]["question"]])
+
+    async def test_no_model_reply_is_spoken_to_an_empty_room(self) -> None:
+        sim = await self.core(self.boot_call)
+        self.model.judge_for = lambda _a: {**self.model.default_judge(ANSWER), "missing": [1], "next": "follow_up"}
+        self.speaking(sim)
+        await self.tick(sim, 2)
+        self.final(sim, ANSWER)
+        self.silent(sim)
+        self.tell(sim, "left")
+        with self.assertRaises(r1_session.StopResponse):  # the SDK is given no reply to generate
+            await sim.session.agent.on_user_turn_completed(None, SimpleNamespace(text_content=ANSWER, id="msg_left"))
+        mark = len(sim.transcript)
+        await self.tick(sim, 20)
+        self.assertEqual(sim.transcript[mark:], [])
+
+
+class ThePushedValuesOfTheApi(LeaveHelpers, StructuredSim, FaceCase):
+    """The values the API pushes for a sequence of joins and leaves (the table its own test,
+    ``r1-meet-candidate-presence.test.ts``, holds it to), read by the worker in that order."""
+
+    CASES = json.loads((HERE / "tests/fixtures/r1_meet_candidate_presence.json").read_text(encoding="utf-8"))["cases"]
+
+    async def told(self, pushed: list[str]) -> SimpleNamespace:
+        """Second 60 of the table is now."""
+        sim = await self.core(self.boot_call)
+        base = int(time.time() * 1000) - 60_000
+        for value in pushed:
+            state, second = value.split(":")
+            sim.bridge.attributes["r1_meet_candidate"] = f"{state}:{base + int(second) * 1000}"
+            sim.ctx.room.emit("participant_attributes_changed", {}, sim.bridge)
+            await self.tick(sim, 1)
+        return sim
+
+    async def test_the_interview_goes_on_or_ends_as_the_table_says(self) -> None:
+        for case in self.CASES[:7]:
+            with self.subTest(case["name"]):
+                sim = await self.told(case["pushed"])
+                await self.tick(sim, 4)
+                there = case["ends"] == "in"
+                self.assertIs(sim.interview.machine.phase, R1Phase.CORE if there else R1Phase.PAUSED_DISCONNECTED)
+                self.assertEqual(self.rejoins(sim), int(there and any(v.startswith("left") for v in case["pushed"])))
+
+    async def test_every_order_and_every_skipped_push_ends_with_the_right_state(self) -> None:
+        sim = await self.core(self.boot_call)
+        interview = sim.interview
+        for case in self.CASES:
+            *early, last = case["pushed"]
+            for count in range(len(early) + 1):
+                for kept in itertools.combinations(early, count):
+                    interview._left_since, interview._left_newest = None, -1
+                    for value in (*kept, last):
+                        state, second = value.split(":")
+                        sim.bridge.attributes["r1_meet_candidate"] = f"{state}:{int(second) * 1000}"
+                        interview._left_note(sim.bridge)
+                    with self.subTest(case["name"], pushes=(*kept, last)):
+                        self.assertEqual(interview._left_out(), case["ends"] == "left")
+
+    async def test_a_left_with_the_time_of_the_in_before_it_is_ignored(self) -> None:
+        sim = await self.core(self.boot_call)
+        self.tell(sim, "in")
+        sim.bridge.attributes["r1_meet_candidate"] = f"left:{sim.told}"
+        sim.ctx.room.emit("participant_attributes_changed", {}, sim.bridge)
+        await self.tick(sim, 2)
+        self.assertIs(sim.interview.machine.phase, R1Phase.CORE)
+
+
+class TheCandidateLeavesInTheOpening(LeaveHelpers, StructuredSim, FaceCase):
+    def opening(self, **switches: str) -> None:
+        patcher = mock.patch.dict(os.environ, {**QUIET_OPENING, **switches})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.topics = [topic(), topic()]
+        self.ctx_structured = structured_context(core=self.topics, small_talk=True)
+
+    async def test_left_before_the_worker_joined_waits_and_then_opens_normally(self) -> None:
+        self.opening()
+        seen: list[Any] = []
+        original = R1Interview._seed_candidate_from_room
+
+        def seed(interview: Any) -> None:
+            for bridge in interview.ctx.room.remote_participants.values():
+                bridge.attributes["r1_meet_candidate"] = f"left:{int(time.time() * 1000)}"
+            seen.append(interview)
+            original(interview)
+
+        with mock.patch.object(R1Interview, "_seed_candidate_from_room", seed):
+            sim_task = asyncio.ensure_future(self.boot_call())
+            for _ in range(50):
+                await asyncio.sleep(0.01)
+            self.assertFalse(sim_task.done(), "she started for an empty room")
+            interview = seen[0]
+            bridge = next(iter(interview.ctx.room.remote_participants.values()))
+            bridge.attributes["r1_meet_candidate"] = f"in:{int(time.time() * 1000) + 5000}"
+            interview.ctx.room.emit("participant_attributes_changed", {}, bridge)
+            sim = await sim_task
+        await self.reach(sim, R1Phase.CORE)
+        self.assertEqual(self.rejoins(sim), 0)
+        self.assertEqual(self.said(sim)[0], self.render(sim, "L-OPEN-HI"))
+
+    async def left_during(self, line_of: Any, **switches: str) -> None:
+        self.opening(**switches)
+        sim = await self.boot_call()
+        for _ in range(60):
+            if any(line_of(text) for text in self.said(sim)):
+                break
+            await self.tick(sim, 0.5, step=0.5)
+        else:
+            self.fail(f"never said: {self.said(sim)}")
+        self.tell(sim, "left")
+        await self.tick(sim, 3)
+        mark = len(sim.transcript)
+        await self.tick(sim, 50)
+        self.assertEqual(sim.transcript[mark:], [])
+        self.assertFalse(sim.early_ends)
+        self.tell(sim, "in")
+        await self.tick(sim, 3)
+        self.assertEqual(self.rejoins(sim), 1)
+        self.tell(sim, "left")
+        await self.tick(sim, 95)
+        self.assertEqual(sim.early_ends[0][0], "candidate_left")
+
+    async def test_left_in_the_small_talk(self) -> None:
+        await self.left_during(lambda text: text in r1_script.SMALL_TALK_QUESTIONS, R1_LEXY_SMALL_TALK="on")
+
+    async def test_left_in_the_read_aloud(self) -> None:
+        await self.left_during(lambda text: "read" in text.lower(), R1_LEXY_READ_ALOUD="on")
+
+    async def test_left_during_the_hello_says_no_other_line_until_they_are_back(self) -> None:
+        self.opening(R1_LEXY_SMALL_TALK="on")
+        original = R1Interview._start_text
+        told: list[bool] = []
+
+        def start(interview: Any, text: str, **kwargs: Any) -> Any:
+            handle = original(interview, text, **kwargs)
+            if kwargs.get("marker") == "L-OPEN-HI" and not told:
+                told.append(True)
+                bridge = next(iter(interview.ctx.room.remote_participants.values()))
+                bridge.attributes["r1_meet_candidate"] = f"left:{int(time.time() * 1000)}"
+                interview.ctx.room.emit("participant_attributes_changed", {}, bridge)
+            return handle
+
+        with mock.patch.object(R1Interview, "_start_text", start):
+            sim = await self.boot_call()
+            await self.tick(sim, 40)
+        self.assertEqual(self.said(sim), [self.render(sim, "L-OPEN-HI")])
+        self.tell(sim, "in")
+        await self.tick(sim, 3)
+        self.assertEqual(self.said(sim)[1], self.render(sim, "L-REJOIN"))
+        self.assertIn(self.said(sim)[2], r1_script.SMALL_TALK_QUESTIONS)
+
+
+class TheRolePlayIgnoresTheLeave(LeaveHelpers, FaceCase):
+    async def test_the_attribute_changes_nothing_in_a_role_play(self) -> None:
+        for media in ("off", "on"):
+            with self.subTest(media=media):
+                sim = await self.boot(media, mic="on", cam="on")
+                await self.in_icebreaker(sim)
+                cuts, before = sim.session.interrupts, list(sim.transcript)
+                self.tell(sim, "left")
+                await self.tick(sim, 2)
+                self.assertTrue(sim.interview._candidate_present)
+                self.assertFalse(sim.interview._candidate_departed)
+                self.assertIs(sim.interview.machine.phase, R1Phase.ICEBREAKER)
+                self.assertEqual((sim.session.interrupts, sim.transcript), (cuts, before))
+
 
 if __name__ == "__main__":
     unittest.main()
