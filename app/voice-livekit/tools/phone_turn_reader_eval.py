@@ -268,6 +268,10 @@ def score(rows, lines, part=None) -> str:
     return "\n".join(text)
 
 
+def names(text: str) -> list[str]:
+    return [x for x in text.split(",") if x]
+
+
 def seconds(text: str) -> list[float]:
     values = [float(x) for x in text.split(",") if x]
     if any(not 0 <= v <= 300 for v in values):
@@ -300,7 +304,9 @@ def main(argv=None) -> int:
     p.add_argument("--gaps", type=seconds, default=[9.0], help="comma-separated; empty = no spaced phase")
     p.add_argument("--keepalives", type=seconds, default=[5.0])
     p.add_argument("--only-part", choices=PARTS)
-    p.add_argument("--replies", action="store_true", help="measure her reply to turns whose question was not read")
+    p.add_argument("--replies", action="store_true", help="measure her reply to a question, read or missed")
+    p.add_argument("--sets", type=names, default=["asked", "missed", "as_if_missed", "plain"], help="--replies: which rows")
+    p.add_argument("--arms", type=names, default=["shipped"], help="--replies: shipped, without, and the names in the rows file")
     p.add_argument("--as-if", type=int, default=40, help="--replies: rows with a question, read as if there were none")
     p.add_argument("--plain", type=int, default=60, help="--replies: answers without a question")
     p.add_argument("--processes", type=int, default=6, help="--replies: simulated calls at the same time")

@@ -218,14 +218,29 @@ class TestTheRepliesTool(unittest.TestCase):
         for job in jobs:
             self.assertEqual("question" in job["row"]["asks"], job["set"] != "plain")
 
-    def test_the_two_requests_differ_in_the_condition_only(self):
-        body = {"model": "m", "messages": [{"role": "system", "content": "LEAD in history"},
-                                           {"role": "system", "content": "LEAD Ask: q2"}]}
-        without, had = replies.split_net(body, "LEAD ")
-        self.assertTrue(had)
-        self.assertEqual([m["content"] for m in without["messages"]], ["LEAD in history", "Ask: q2"])
-        self.assertEqual(body["messages"][1]["content"], "LEAD Ask: q2")
-        self.assertFalse(replies.split_net(without, "LEAD ")[1])
+    def test_the_requests_differ_in_the_leads_only(self):
+        import agent as agent_mod
+
+        spec = json.loads(replies.REPLY_ROWS.read_text(encoding="utf-8"))
+        arms = replies.wordings(agent_mod, spec, ["shipped", "without", *spec["texts"]])
+        body = {"model": "m", "messages": [{"role": "system", "content": "history"},
+                                           {"role": "system", "content": replies.MARKS["answer"] + "Ask: q2"}]}
+        for name, constant in (("shipped", "PHONE_READER_ANSWER_LEAD"), ("without", "PHONE_ANSWER_THEIR_QUESTION_LEAD")):
+            filled, found = replies.fill(body, arms[name])
+            self.assertTrue(found)
+            self.assertEqual([m["content"] for m in filled["messages"]], ["history", getattr(agent_mod, constant) + "Ask: q2"])
+        self.assertFalse(replies.fill(filled, arms["shipped"])[1])
+        for texts in arms.values():
+            self.assertFalse(any("{" in text or "<<" in text for text in texts.values()))
+
+    def test_the_rows_with_a_question_that_does_not_look_like_one(self):
+        spec = json.loads(replies.REPLY_ROWS.read_text(encoding="utf-8"))
+        jobs = replies.asked_jobs(spec)
+        self.assertGreaterEqual(len(jobs), 40)
+        self.assertEqual(len({j["row"]["id"] for j in jobs}), len(jobs))
+        self.assertEqual({j["row"]["fact"] for j in jobs}, {"in", "out"})
+        self.assertGreaterEqual(len({j["row"]["role"] for j in jobs}), 5)
+        self.assertFalse([j["row"]["id"] for j in jobs if "?" in j["row"]["turn"]])
 
     def test_the_simulated_calls_hold_no_key(self):
         seen = []

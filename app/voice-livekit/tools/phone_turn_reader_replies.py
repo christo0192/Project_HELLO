@@ -1,27 +1,29 @@
-"""What she SAYS when the turn reader missed a question (test-only). PAID.
+"""What she SAYS to a question, read or missed by the turn reader (test-only). PAID.
 
     simulator job:  --mode provider --turn-reader-eval <rows.json> --replies --max-model-calls N
 
-With the reader on, her instruction starts with a condition (`PHONE_ANSWER_IF_
-ASKED_LEAD`): if their last words also ask something, answer it first. This
-measures it on whole requests of the real session:
+The reader finds the question; the model that words the reply has to answer it.
+Measured on whole requests of the real session:
 
   1. one simulated call per row, in the real coordinator, no network: the
      reading is scripted, and the request for her reply is kept;
-  2. that request goes to the real model, streamed, with the condition and
-     without it, one after the other in random order: text, time to first word;
+  2. that request goes to the real model, streamed, once per wording of
+     agent.py's leads (`TEXTS`), one after the other in random order: text,
+     time to first word;
   3. the words of the model go through the same call again, so that every guard
      of the stream acts on them: what is spoken in the end.
 
-Sets: ``missed`` (rows the real reader missed, with its real wrong reading),
-``as_if_missed`` (other rows with a question, read as if there were none),
-``plain`` (answers without any question). Synthetic sentences only; the replies
-are labelled by hand.
+Sets: ``asked`` (phone_turn_reader_reply_rows.json: a question that is not
+worded as one, read as a question), ``missed`` (rows the real reader missed,
+with its real wrong reading), ``as_if_missed`` (other rows with a question,
+read as if there were none), ``plain`` (answers without any question).
+Synthetic sentences only; the replies are labelled by hand.
 """
 from __future__ import annotations
 
 import asyncio
 from concurrent.futures import ProcessPoolExecutor
+from contextlib import nullcontext
 import json
 import multiprocessing
 import os
@@ -43,11 +45,15 @@ MISSED = {
 FIRST = ("Could you start by telling me a little about yourself and your most recent role?",
          "I work at a tuition centre since last year.")
 NEXT = "Which areas of the city can you travel to for work?"
+NEXT_ASKED = "What would you like to learn in your next job?"
+#: agent.py's leads, and what stands in the kept request for each of them.
+TEXTS = {"asks": "PHONE_READER_ASKS", "answer": "PHONE_READER_ANSWER_LEAD", "if_asked": "PHONE_ANSWER_IF_ASKED_LEAD"}
+MARKS = {name: f"<<{name}>>" for name in TEXTS}
+REPLY_ROWS = Path(__file__).with_name("phone_turn_reader_reply_rows.json")
 #: As in production, where they differ from the simulator's all-on arm.
 SWITCHES = {"PHONE_BULBUL_V4": "off", "PHONE_RECONNECT_PROBES": "fresh", "PHONE_FOLLOWUP_WORDING": "model",
             "PHONE_TURN_READER": "on"}
-ARMS = ("with", "without")
-MAX_SPEND_USD = 0.4
+MAX_SPEND_USD = 0.2
 
 
 def choose(rows: list[dict], *, as_if: int, plain: int, seed: int = 65) -> list[dict]:
@@ -62,14 +68,36 @@ def choose(rows: list[dict], *, as_if: int, plain: int, seed: int = 65) -> list[
     return [{"row": r, "set": name, "reading": reading} for r, name, reading in picked]
 
 
-def split_net(body: dict, lead: str) -> tuple[dict, bool]:
-    """The same request without the condition; False = it had none."""
-    plain = json.loads(json.dumps(body))
-    last = plain["messages"][-1]
-    had = isinstance(last.get("content"), str) and last["content"].count(lead) == 1
-    if had:
-        last["content"] = last["content"].replace(lead, "")
-    return plain, had
+def asked_jobs(spec: dict) -> list[dict]:
+    return [{"row": {**r, "assistant": r["pending"]}, "set": "asked", "reading": ("question", r["answers"]),
+             "role": spec["roles"][r["role"]]} for r in spec["rows"]]
+
+
+def wordings(agent_mod, spec: dict, names: list[str]) -> dict[str, dict]:
+    """The leads of every arm: the shipped ones, none of them (as before the
+    reader had its own), and the others of the rows file."""
+    limits = agent_mod._PHONE_ANSWER_LIMITS  # noqa: SLF001
+    arms = {
+        "shipped": {name: getattr(agent_mod, constant) for name, constant in TEXTS.items()},
+        "without": {"asks": "", "answer": agent_mod.PHONE_ANSWER_THEIR_QUESTION_LEAD, "if_asked": ""},
+    }
+    for name, texts in (spec.get("texts") or {}).items():
+        arms[name] = {"asks": texts["asks"], "answer": texts["asks"] + limits + "Then, in the same reply: ",
+                      "if_asked": texts["if_asked"].replace("{limits}", limits), "tail": texts.get("tail", "")}
+    return {name: arms[name] for name in names}
+
+
+def fill(body: dict, texts: dict) -> tuple[dict, bool]:
+    """The same request with these leads; False: none of them stands in it."""
+    filled, found = json.loads(json.dumps(body)), False
+    for message in filled["messages"]:
+        for name, mark in MARKS.items():
+            if isinstance(message.get("content"), str) and mark in message["content"]:
+                found = True
+                message["content"] = message["content"].replace(mark, texts[name])
+                if name != "if_asked":
+                    message["content"] += texts.get("tail", "")
+    return filled, found
 
 
 # ── one simulated call (its own process; no key, no network) ─────────────
@@ -89,8 +117,10 @@ def _start_worker(env: dict) -> None:
 
 def call_once(job: dict, reply: str | None) -> dict:
     """The call up to her reply to this row. ``reply``: the model's words."""
+    from dataclasses import replace
     from unittest.mock import patch
 
+    import agent as agent_mod
     import phone_turn_reader as reader
     from tools import m036_simulator_scenarios as bank
     from tools import m036_simulator_session as session
@@ -131,10 +161,14 @@ def call_once(job: dict, reply: str | None) -> dict:
 
     scenario = bank.Scenario(
         "reply-" + row["id"], (("q1", earlier[0][1], False), *(("q2", x, False) for x in asked), ("q2", row["turn"], False)),
-        questions=(("q1", earlier[0][0]), ("q2", row["pending"]), ("q3", NEXT)))
+        questions=(("q1", earlier[0][0]), ("q2", row["pending"]), ("q3", NEXT_ASKED if job["set"] == "asked" else NEXT)))
+    call = replace(bank.fixture(scenario), role_title=job["role"]["title"], worker_context={
+        "role_title": job["role"]["title"], "role_focus": job["role"]["text"], "bot_type": "cold"})
+    marks = {constant: MARKS[name] for name, constant in TEXTS.items()} if reply is None else {}
     with patch.object(session.DeterministicProvider, "__init__", init), patch.object(reader, "read_turn", read), \
-            patch.object(session.CandidateScript, "next_line", then_hang_up):
-        out = asyncio.run(session.run_call(bank.fixture(scenario), variant="on", seed=17, speed=20.0, max_wall_sec=180.0))
+            patch.object(session.CandidateScript, "next_line", then_hang_up), \
+            patch.multiple(agent_mod, **marks) if marks else nullcontext():
+        out = asyncio.run(session.run_call(call, variant="on", seed=17, speed=20.0, max_wall_sec=180.0))
     lines = [(x["kind"], x.get("text") or "") for x in out["trace"] if x["kind"] in ("assistant", "user_item")]
     at = next((i for i, (kind, text) in enumerate(lines) if kind == "user_item" and reader.same_words(text) == turn), None)
     spoken = [text for kind, text in lines[at + 1:] if kind == "assistant"] if at is not None else []
@@ -179,7 +213,7 @@ async def generate(jobs: list[dict], *, url: str, key: str, limit: int, callers:
             cold = True
             while queue:
                 job, rnd = queue.pop()
-                arms = [arm for arm in ARMS if arm in job["bodies"]]
+                arms = list(job["bodies"])
                 rng.shuffle(arms)
                 for arm in arms:
                     if used >= limit:
@@ -195,8 +229,10 @@ async def generate(jobs: list[dict], *, url: str, key: str, limit: int, callers:
 
 def run(args, *, key: str, url: str, balance) -> dict:
     rows = json.loads(Path(args.turn_reader_eval).read_text(encoding="utf-8-sig"))
-    jobs = choose(rows if isinstance(rows, list) else rows["rows"], as_if=args.as_if, plain=args.plain)
-    rounds = {"missed": args.rounds * 2, "as_if_missed": 1, "plain": args.rounds}
+    spec = json.loads(REPLY_ROWS.read_text(encoding="utf-8"))
+    jobs = [{**job, "role": spec["roles"]["advisor"]} for job in choose(
+        rows if isinstance(rows, list) else rows["rows"], as_if=args.as_if, plain=args.plain)]
+    jobs = [job for job in asked_jobs(spec) + jobs if job["set"] in args.sets]
     before = asyncio.run(balance())
     print("rows", len(jobs), "balance before", before, flush=True)
     from phone_turn_reader_eval import FLOOR_USD
@@ -210,29 +246,31 @@ def run(args, *, key: str, url: str, balance) -> dict:
                              initializer=_start_worker, initargs=(env,)) as pool:
         import agent as agent_mod
 
-        began, lead, no_request, no_lead = time.time(), agent_mod.PHONE_ANSWER_IF_ASKED_LEAD, [], []
+        began, arms, no_request, no_lead = time.time(), wordings(agent_mod, spec, args.arms), [], []
         for job, got in zip(jobs, pool.map(call_once, jobs, [None] * len(jobs))):
-            job["rounds"], job["bodies"] = rounds[job["set"]], {}
+            job["rounds"], job["bodies"] = args.rounds * (2 if job["set"] == "missed" else 1), {}
             if got["body"] is None:
                 no_request.append(job["row"]["id"])
                 continue
-            without, had = split_net(got["body"], lead)
-            job["bodies"] = {"with": got["body"], "without": without} if had else {"with": got["body"]}
-            if not had:
+            filled = {name: fill(got["body"], texts) for name, texts in arms.items()}
+            if any(found for _body, found in filled.values()):
+                job["bodies"] = {name: body for name, (body, _found) in filled.items()}
+            else:
                 no_lead.append(job["row"]["id"])
         print("requests kept", len(jobs) - len(no_request), "seconds", round(time.time() - began),
-              "without a request", no_request, "without the condition", no_lead, flush=True)
+              "without a request", no_request, "without a lead", no_lead, flush=True)
         lines = asyncio.run(generate(jobs, url=url, key=key, limit=args.max_model_calls))
         after = asyncio.run(balance())
         print("replies", len(lines), "balance after", after, flush=True)
         if before - after > MAX_SPEND_USD:
             print("spending limit passed", flush=True)
         by_id = {job["row"]["id"]: job for job in jobs}
-        shipped = [x for x in lines if x["arm"] == "with" and "text" in x]
+        shipped = [x for x in lines if x["arm"] == "shipped" and "text" in x]
         for line, got in zip(shipped, pool.map(call_once, [by_id[x["id"]] for x in shipped], [x["text"] for x in shipped])):
-            line["spoken"] = got["spoken"]
+            if got["spoken"] != line["text"]:
+                line["spoken"] = got["spoken"]
     summary = {"requests": len(lines), "balance_before": before, "balance_after": after, "without_request": no_request,
-               "without_condition": no_lead, "errors": sum("error" in x for x in lines)}
+               "without_lead": no_lead, "errors": sum("error" in x for x in lines)}
     (out_dir / "run.json").write_text(json.dumps(summary), encoding="utf-8")
     (out_dir / "answers.json").write_text("[" + ",\n".join(json.dumps(x) for x in lines) + "]", encoding="utf-8")
     print(json.dumps(summary), flush=True)

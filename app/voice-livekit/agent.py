@@ -3287,13 +3287,33 @@ PHONE_ANSWER_THEIR_QUESTION_LEAD = (
     "The candidate's turn also carried a question for you. "
     + _PHONE_ANSWER_LIMITS + "Then, in the same reply: "
 )
+#: M061: what an answer is. In whole calls with the real model her reply
+#: passed over questions the reader had found: she repeated their words or felt
+#: with them, and went on. Every reply to a question the reader found has this.
+_PHONE_READER_ANSWER = (
+    "Your FIRST sentence tells them exactly that; this goes before every other rule about how to open a reply. "
+    "Look for it in what you know about this role (role focus, recruiter guidance, role facts) and say what is "
+    "there. Only if nothing is there about it, your first sentence says plainly that you don't have that detail "
+    "and that the hiring team can tell them. Repeating their words, sympathy or a joke is not an answer. "
+)
+PHONE_READER_ASKS = (
+    "The candidate wants to know something from your side, even if it does not sound like a question: "
+    "speech to text drops question marks, and people also ask by naming a condition, a cost or a worry that "
+    "your side decides, or by saying that you should go first. Work out what it is. "
+    + _PHONE_READER_ANSWER
+)
+#: The reader's own lead of a turn that also settled, or did not settle, her question.
+PHONE_READER_ANSWER_LEAD = PHONE_READER_ASKS + _PHONE_ANSWER_LIMITS + "Then, in the same reply: "
 #: M061: the turn reader found no question. It can miss one, and the model that
 #: words the reply reads the same turn: this is what it does if it sees one.
 PHONE_ANSWER_IF_ASKED_LEAD = (
-    "If the candidate's last words also ask you something, or wonder about something "
-    "that only your side can tell them: "
-    + _PHONE_ANSWER_LIMITS
-    + "If they do not, say nothing about this. Then, in the same reply: "
+    "Read the candidate's last words once more before you reply. Speech to text drops question marks, so a "
+    "question can look like a plain statement: words about the job, the pay, the place, the people or the "
+    "company YOU are calling for, which they cannot know themselves, or a condition, a cost or a worry that "
+    "your side decides. If there is such a question in them: "
+    + _PHONE_READER_ANSWER + _PHONE_ANSWER_LIMITS
+    + "If there is none, because they only answer you or talk about themselves and their own work, say "
+    "nothing about this. Then, in the same reply: "
 )
 
 #: Cap on the carried partial Q&A question (characters) and on the authored
@@ -9404,7 +9424,9 @@ async def _run_native_phone_screening(
             return False
         if act == phone_turn_reader.ASKED or (act == phone_turn_reader.REPEAT and not presence):
             qna_hold.round()
-            _qna_hold_reply(turn_ctx, qh.HOLD_ANSWER_INSTRUCTION, qh.CHECK_LINE, "round", key)
+            _qna_hold_reply(turn_ctx, (
+                PHONE_READER_ASKS if act == phone_turn_reader.ASKED else ""
+            ) + qh.HOLD_ANSWER_INSTRUCTION, qh.CHECK_LINE, "round", key)
             return True
         if act == phone_turn_reader.MORE:
             qna_hold.fillers = 0
@@ -9495,7 +9517,7 @@ async def _run_native_phone_screening(
         if owed.get("next"):
             reader_said[owed["next"]] = (reader_turn["ctx"].assistant, text)
         if _reader_short_ask(turn_ctx, question, text, (
-            PHONE_ANSWER_THEIR_QUESTION_LEAD if owed.get("asks") else ""
+            PHONE_READER_ANSWER_LEAD if owed.get("asks") else ""
         ) + phone_doubt_ask.NOT_ANSWERED_INSTRUCTION):
             turn_reader_window.note("down_short_ask")
             return "handled"
@@ -9591,7 +9613,7 @@ async def _run_native_phone_screening(
             reader_now["net"] = _reader_saw_no_question(reading)
             asks = isinstance(reading, phone_turn_reader.TurnReading) and reading.asks == phone_turn_reader.ASKS_QUESTION
             _reader_reply(turn_ctx, owed_now, words, _reader_net(
-                (PHONE_ANSWER_THEIR_QUESTION_LEAD if asks else "") + _reader_ask_whole(owed_now)))
+                (PHONE_READER_ANSWER_LEAD if asks else "") + _reader_ask_whole(owed_now)))
             return "handled", words, reading
         read = isinstance(reading, phone_turn_reader.TurnReading)
         act = phone_turn_reader.turn_action(reading) if read else None
@@ -9687,7 +9709,8 @@ async def _run_native_phone_screening(
                 return "handled", words, reading
             if qna_hold.note_question(key, exchange_state["id"]) >= 2:
                 _qna_hold_enter(key)  # R2: the 2nd question in a row
-                _qna_hold_reply(turn_ctx, qh.HOLD_ANSWER_INSTRUCTION, qh.CHECK_LINE, "enter", key)
+                _qna_hold_reply(
+                    turn_ctx, PHONE_READER_ASKS + qh.HOLD_ANSWER_INSTRUCTION, qh.CHECK_LINE, "enter", key)
                 return "handled", words, reading
             if _reader_parts_over(key):
                 # They answer in parts and ask each time: what they gave is
@@ -9698,7 +9721,7 @@ async def _run_native_phone_screening(
                 # Part of the answer is here: their question, then only the rest.
                 if reading.answers == phone_turn_reader.ANSWERS_PARTLY:
                     _reader_part_ask_left(key)
-                _reader_reply(turn_ctx, question, words, PHONE_ANSWER_THEIR_QUESTION_LEAD
+                _reader_reply(turn_ctx, question, words, PHONE_READER_ANSWER_LEAD
                               + phone_doubt_ask.PARTLY_INSTRUCTION + question.spoken_text)
                 return "handled", words, reading
             return "question", words, reading
@@ -9720,7 +9743,7 @@ async def _run_native_phone_screening(
             back = _reader_ask_whole(question) if held is None \
                 else phone_doubt_ask.PARTLY_INSTRUCTION + question.spoken_text
             reader_now["net"] = held is None and _reader_saw_no_question(reading)
-            _reader_reply(turn_ctx, question, words, PHONE_ANSWER_THEIR_QUESTION_LEAD + back if owed["asks"]
+            _reader_reply(turn_ctx, question, words, PHONE_READER_ANSWER_LEAD + back if owed["asks"]
                           else _reader_net(back))
             turn_reader_window.note("late_back_to_question")
             return "handled", words, reading
@@ -9754,14 +9777,14 @@ async def _run_native_phone_screening(
             qna_hold_prompt[next_question.key] = ""  # not asked yet
             asked = reading.asks == phone_turn_reader.ASKS_QUESTION
             _qna_hold_reply(
-                turn_ctx, qh.HOLD_ANSWER_INSTRUCTION if asked else qh.HOLD_INVITATION_INSTRUCTION,
+                turn_ctx, PHONE_READER_ASKS + qh.HOLD_ANSWER_INSTRUCTION if asked else qh.HOLD_INVITATION_INSTRUCTION,
                 qh.CHECK_LINE if asked else qh.INVITATION_LINE, "enter_with_answer", next_question.key,
             )
             return
         if next_question is not None and reading.asks == phone_turn_reader.ASKS_QUESTION:
             qna_hold.note_question(next_question.key, exchange_state["id"])
         setattr(agent, "_turn_policy", "substantive")
-        add_turn_instruction(turn_ctx, PHONE_ANSWER_THEIR_QUESTION_LEAD + instruction)
+        add_turn_instruction(turn_ctx, PHONE_READER_ANSWER_LEAD + instruction)
 
     def _reader_dims(dims: dict[str, Any], act: str, reading: Any) -> dict[str, Any]:
         """The turn's dimensions as the reading has them; the gates below read
@@ -11621,10 +11644,11 @@ async def _run_native_phone_screening(
                     qna_hold.round()
                 else:
                     qna_hold.enter(key)
-                return _say(qh.interest_hold_instruction(_itexts().answer_instruction),
+                return _say(PHONE_READER_ASKS + qh.interest_hold_instruction(_itexts().answer_instruction),
                             qh.INTEREST_CHECK_LINE, "round" if held else "enter")
             interest_state["rounds"] += 1
-            _interest_ask(turn_ctx, _itexts().answer_instruction, "question_answered", "det")
+            _interest_ask(
+                turn_ctx, PHONE_READER_ASKS + _itexts().answer_instruction, "question_answered", "det")
             return True
         if reading.more:
             if not held:
@@ -17063,6 +17087,8 @@ async def _run_native_phone_screening(
                     # M061: read as a question: said in the instruction, not
                     # left for her to notice.
                     instruction = phone_missed_answer.QUESTION_BACK_LEAD + instruction
+                if reader_act == "question":
+                    instruction = PHONE_READER_ASKS + instruction
                 if conflict_dropped:
                     # W2: a conflict was just dropped UNRESOLVED at cap.
                     # Neutralise the LLM-authored hand-off so it cannot say "no
@@ -19438,7 +19464,9 @@ async def _run_native_phone_screening(
                     phone.PHONE_CONFLICT_DROP_ADVANCE_PREFIX
                 )
             ):
-                turn_instruction = PHONE_ANSWER_THEIR_QUESTION_LEAD + turn_instruction
+                turn_instruction = (
+                    PHONE_ANSWER_THEIR_QUESTION_LEAD if reader_reading is None else PHONE_READER_ANSWER_LEAD
+                ) + turn_instruction
             reader_net = bool(
                 reader_now["net"] and judge_instruction is None and not reader_hold_next
                 and next_question is not None and not turn_dims.get("directed_question")

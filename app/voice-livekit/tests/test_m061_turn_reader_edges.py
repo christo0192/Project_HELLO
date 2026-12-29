@@ -421,7 +421,7 @@ class TestTheNetUnderAMissedQuestion(_Edge):
         for said in (ask(self.MISSED), full(A1 + " " + self.MISSED, asks="question")):
             out = self.run_call((said, HANG_UP))
             self.assert_net(out, 0, False)
-        self.assertIn(AGENT.PHONE_ANSWER_THEIR_QUESTION_LEAD, self.reply(out, 0))
+        self.assertIn(AGENT.PHONE_READER_ANSWER_LEAD, self.reply(out, 0))
 
     def test_an_ask_that_has_the_condition_does_not_get_it_twice(self):
         for said in (T("Freshdesk only", "partly"), T("no idea", "unable")):
@@ -462,7 +462,39 @@ class TestTheNetUnderAMissedQuestion(_Edge):
             "compensation, acknowledge their expectation neutrally; the hiring team owns budgets and bands). "
             "Then, in the same reply: "))
         limits = AGENT.PHONE_ANSWER_THEIR_QUESTION_LEAD.split("for you. ")[1].split("Then, in")[0]
-        self.assertIn(limits, AGENT.PHONE_ANSWER_IF_ASKED_LEAD)
+        for text in (AGENT.PHONE_ANSWER_IF_ASKED_LEAD, AGENT.PHONE_READER_ANSWER_LEAD):
+            self.assertIn(limits, text)
+        for text in (AGENT.PHONE_ANSWER_IF_ASKED_LEAD, AGENT.PHONE_READER_ASKS):
+            self.assertIn("is not an answer", text)  # repeating their words, sympathy, a joke
+        self.assertIn("say nothing about this", AGENT.PHONE_ANSWER_IF_ASKED_LEAD)
+
+
+class TestEveryReplyToAQuestionSaysWhatAnAnswerIs(_Edge):
+    """Whatever path words the reply: a question the reader found is answered,
+    not repeated or passed over."""
+
+    def assert_told(self, out, *indexes):
+        for index, _step in enumerate(out["trace"]):
+            self.assertEqual(self.reply(out, index).count(AGENT.PHONE_READER_ASKS), int(index in indexes),
+                             self.explain(out, index))
+            self.assertNotIn(AGENT.PHONE_ANSWER_THEIR_QUESTION_LEAD, self.reply(out, index))
+
+    def test_the_first_one_the_hold_and_the_rounds_of_it(self):
+        self.assert_told(self.run_call(HOLD + (ask("the bond as well"), T("sorry?", asks="repeat"), GO, FULL1, FULL2)),
+                         0, 1, 2)
+
+    def test_with_an_answer_or_part_of_one(self):
+        self.assert_told(self.run_call((full(A1, asks="question"), FULL2, FULL3)), 0)
+        self.assert_told(self.run_call((T("Freshdesk", "partly", "question"), FULL1, FULL2, FULL3)), 0)
+        self.assert_told(self.run_call((T("no comment", "declined", "question"), FULL2, FULL3)), 0)
+        self.assert_told(self.run_call((FULL1, FULL2, full(A3, asks="question"))), 2)
+
+    def test_with_the_answer_in_a_hold(self):
+        self.assert_told(self.run_call(HOLD + (full(A1, asks="question"), GO, FULL2, FULL3)), 0, 1, 2)
+
+    def test_a_late_one(self):
+        self.assert_told(self.run_call((ask("the leaves part", delay=2.0), T("hmm"), FULL1, FULL2, FULL3)), 1)
+        self.assert_told(self.run_call((ask("the leaves part", delay=2.0), T("it was raining", delay=2.0), FULL1, FULL2)), 1)
 
 
 class TestTheNetInAFollowUp(_Edge):
@@ -791,6 +823,8 @@ class TestInterestCheck(_Interest):
             self.assertNotIn(q1, replies[index], index)
         self.assertNotRegex(replies[0], HOLD_CHECK)
         self.assertRegex(replies[1], HOLD_CHECK)
+        told = AGENT.PHONE_READER_ASKS.split("'")[0]  # the harness gives the instructions as a repr
+        self.assertEqual([reply.count(told) for reply in replies], [1, 1, 0, 0])
         self.assertTrue(replay._interest_put_again(replies[2]) or "considered for this role" in replies[2], replies[2])
         self.assertIn(q1, replies[3])
         self.assertNotIn("candidate.not_interested", c.client.event_types)
