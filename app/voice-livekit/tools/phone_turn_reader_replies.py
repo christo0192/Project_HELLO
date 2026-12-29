@@ -44,6 +44,9 @@ MISSED = {
 }
 FIRST = ("Could you start by telling me a little about yourself and your most recent role?",
          "I work at a tuition centre since last year.")
+#: An arm "name+yes" says this where the simulator's script has no line and the
+#: candidate answers "I don't have that information to add."
+YES = "Yes, I would like that."
 NEXT = "Which areas of the city can you travel to for work?"
 NEXT_ASKED = "What would you like to learn in your next job?"
 #: agent.py's leads, and what stands in the kept request for each of them.
@@ -91,13 +94,18 @@ def wordings(agent_mod, spec: dict, names: list[str]) -> dict[str, dict]:
     for name, texts in (spec.get("texts") or {}).items():
         arms[name] = {"asks": texts["asks"], "answer": texts["asks"] + limits + "Then, in the same reply: ",
                       "if_asked": texts["if_asked"].replace("{limits}", limits), "tail": texts.get("tail", "")}
-    return {name: arms[name] for name in names}
+    return {name: {**arms[name.removesuffix("+yes")], **({"history": YES} if name.endswith("+yes") else {})}
+            for name in names}
 
 
 def fill(body: dict, texts: dict) -> tuple[dict, bool]:
     """The same request with these leads; False: none of them stands in it."""
+    from tools.m036_phone_simulator import UNKNOWN_REPLY
+
     filled, found = json.loads(json.dumps(body)), False
     for message in filled["messages"]:
+        if texts.get("history") and message.get("role") == "user" and message.get("content") == UNKNOWN_REPLY:
+            message["content"] = texts["history"]
         for name, mark in MARKS.items():
             if isinstance(message.get("content"), str) and mark in message["content"]:
                 found = True

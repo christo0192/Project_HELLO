@@ -233,6 +233,22 @@ class TestTheRepliesTool(unittest.TestCase):
         for texts in arms.values():
             self.assertFalse(any("{" in text or "<<" in text for text in texts.values()))
 
+    def test_an_arm_can_take_the_scripts_refusal_out_of_the_history(self):
+        """The simulated candidate says "I don't have that information to add."
+        when the script has no line: that may lead her to the same words."""
+        import agent as agent_mod
+        from tools.m036_phone_simulator import UNKNOWN_REPLY
+
+        spec = json.loads(replies.REPLY_ROWS.read_text(encoding="utf-8"))
+        arms = replies.wordings(agent_mod, spec, ["shipped", "shipped+yes"])
+        body = {"messages": [{"role": "system", "content": UNKNOWN_REPLY}, {"role": "user", "content": UNKNOWN_REPLY},
+                             {"role": "user", "content": "their turn"},
+                             {"role": "system", "content": replies.MARKS["answer"]}]}
+        as_is, changed = (replies.fill(body, arms[name])[0]["messages"] for name in ("shipped", "shipped+yes"))
+        self.assertEqual([m["content"] for m in as_is[:3]], [UNKNOWN_REPLY, UNKNOWN_REPLY, "their turn"])
+        self.assertEqual([m["content"] for m in changed[:3]], [UNKNOWN_REPLY, replies.YES, "their turn"])
+        self.assertEqual(as_is[3], changed[3])
+
     def test_the_rows_with_a_question_that_does_not_look_like_one(self):
         spec = json.loads(replies.REPLY_ROWS.read_text(encoding="utf-8"))
         jobs = replies.asked_jobs(spec)
